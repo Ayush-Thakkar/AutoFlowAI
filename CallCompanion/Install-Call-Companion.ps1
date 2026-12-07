@@ -3,9 +3,16 @@ $companionPath = Join-Path $PSScriptRoot "Call-Companion.ps1"
 $startupFolder = [Environment]::GetFolderPath("Startup")
 $shortcutPath = Join-Path $startupFolder "AutoFlowAI Call Companion.lnk"
 $powershellPath = (Get-Command powershell.exe -ErrorAction Stop).Source
+$credentialFile = Join-Path $env:LOCALAPPDATA "AutoFlowAI\CallCompanion\login.xml"
 
 if (-not (Test-Path -LiteralPath $companionPath)) {
   throw "Call-Companion.ps1 was not found beside this installer."
+}
+if (-not (Test-Path -LiteralPath $credentialFile)) {
+  & (Join-Path $PSScriptRoot "Setup-Call-Companion.ps1")
+}
+if (-not (Test-Path -LiteralPath $credentialFile)) {
+  throw "Set up the companion account before installing it."
 }
 
 $shell = New-Object -ComObject WScript.Shell

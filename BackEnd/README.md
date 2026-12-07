@@ -1,25 +1,34 @@
 # AutoFlow AI backend
 
-An Express and MongoDB API for workflow CRUD and scheduled actions. Email actions are sent by the backend; call actions become ready at their scheduled time for the optional Windows call companion to open on the user's PC.
+An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD, and scheduled actions. Email actions are sent by the backend; call actions become ready at their scheduled time for the optional Windows call companion to open on the user's PC.
 
 ## MVC structure
 
 - `models/Workflow.js` defines the MongoDB workflow record.
+- `models/User.js` stores account details, password hashes, notification preferences, and allowed collaborators.
+- `models/PartnerInvite.js` stores hashed, expiring collaborator invitation tokens.
 - `controllers/workflowController.js` handles request validation and CRUD operations.
+- `controllers/authController.js` handles signup, login, logout, and current-user requests.
+- `controllers/settingsController.js` handles profile/password changes, notification preferences, and collaborator access.
 - `routes/workflowRoutes.js` maps API paths to controller functions.
+- `middleware/requireAuth.js` verifies the signed-in user before protected operations.
 - `services/emailService.js` sends reminder emails through SMTP.
 - `jobs/workflowReminderJob.js` checks for due actions, sends email actions, and marks call actions ready for the Windows companion.
 - `server.js` connects to MongoDB, mounts routes, and starts the reminder job.
 
 ## Requirements and setup
 
-You need Node.js and MongoDB (local or Atlas). SMTP settings are optional and are required only for email actions.
+You need Node.js and MongoDB (local or Atlas). SMTP settings are optional and are required for email workflow actions and collaborator invitations. Signup and login use an `AUTH_SECRET` for signed, HTTP-only session cookies.
 
 1. Install dependencies with `npm install`.
 2. Copy `.env.example` to `.env`.
 3. Set `MONGODB_URI` to your local MongoDB URL or Atlas connection string.
-4. To enable email actions, fill in `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS`. `EMAIL_FROM` is optional and defaults to `SMTP_USER`.
-5. Start the API with `npm run dev`. It listens at `http://localhost:5000`.
+4. Generate a private session secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` and put its output in `AUTH_SECRET`. Never commit the value in `.env`.
+5. Set `FRONTEND_ORIGIN` to the exact frontend origin printed by Vite (usually `http://localhost:5173`).
+6. To enable email actions and invitations, fill in `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS`. `EMAIL_FROM` is optional and defaults to `SMTP_USER`.
+7. Start the API with `npm run dev`. It listens at `http://localhost:5000`.
+
+Passwords are stored as salted scrypt hashes, never as plain text. Login uses a signed, HTTP-only cookie that expires after seven days. Workflow endpoints require that cookie. Owners see their own workflows; invited members can view shared workflows, while admins can edit/delete them and manage partner access. The frontend sends cookies over the configured CORS origin. For a production frontend/API hosted on separate sites, use HTTPS, set `NODE_ENV=production`, and set `COOKIE_SAME_SITE=none`; for local development, keep `COOKIE_SAME_SITE=lax`.
 
 The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to change the interval (minimum 5 seconds). The process must remain running for scheduled actions to be processed. At the scheduled time, email actions are sent and call actions are marked `Ready`. The optional Windows companion polls this API and opens the PC's default `tel:` handler for each ready call. The server does not initiate or pay for calls. Editing the schedule or action settings makes it eligible to run again.
 
@@ -38,11 +47,28 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 
 | Method | Route | Purpose |
 | --- | --- | --- |
+| `POST` | `/api/auth/signup` | Create an account and start a session |
+| `POST` | `/api/auth/login` | Sign in |
+| `POST` | `/api/auth/logout` | Clear the session cookie |
+| `GET` | `/api/auth/me` | Get the signed-in account |
+| `PATCH` | `/api/auth/profile` | Update profile name |
+| `PATCH` | `/api/auth/password` | Change password after confirming the current password |
+| `PATCH` | `/api/auth/notifications` | Update invitation acceptance email preference |
+| `GET` | `/api/auth/partners?ownerId=...` | List partners/invites for self or an admin-managed account |
+| `POST` | `/api/auth/partners/invites` | Send a 7-day collaborator email invitation |
+| `GET` | `/api/auth/invitations` | List invitations addressed to the signed-in user's email |
+| `POST` | `/api/auth/invitations/:inviteId/accept` | Accept a collaboration invitation |
+| `POST` | `/api/auth/invitations/:inviteId/reject` | Reject an invitation and start a 7-day resend cooldown |
+| `PATCH` | `/api/auth/partners/:partnerId?ownerId=...` | Change a partner's role |
+| `DELETE` | `/api/auth/partners/:partnerId?ownerId=...` | Remove partner access |
+| `DELETE` | `/api/auth/partners/invites/:inviteId?ownerId=...` | Cancel a pending invitation |
 | `POST` | `/api/workflows` | Create a workflow |
 | `GET` | `/api/workflows` | List workflows |
 | `GET` | `/api/workflows/:id` | Get one workflow |
 | `PUT` | `/api/workflows/:id` | Update a workflow |
 | `DELETE` | `/api/workflows/:id` | Delete a workflow |
+
+Collaboration invitations are delivered by email and appear in the recipient's in-app Notifications inbox after they sign in (or create an account with the invited email). The recipient explicitly accepts or rejects. A rejected invite cannot be resent by that account owner for seven days.
 
 Example body with separate email and scheduled call actions:
 

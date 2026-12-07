@@ -4,18 +4,32 @@ const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
 const workflowRoutes = require("./routes/workflowRoutes");
+const authRoutes = require("./routes/authRoutes");
+const { getSecret } = require("./services/authService");
 const { startWorkflowReminderJob } = require("./jobs/workflowReminderJob");
 
 const app = express();
 const port = process.env.PORT || 5000;
 
-app.use(cors());
+const allowedOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:5173")
+  .split(",")
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(new Error("This website is not allowed to access the API."));
+  },
+  credentials: true,
+}));
 app.use(express.json());
 
 app.get("/", (req, res) => {
   res.json({ message: "AutoFlow AI API is running" });
 });
 
+app.use("/api/auth", authRoutes);
 app.use("/api/workflows", workflowRoutes);
 
 app.use((err, req, res, next) => {
@@ -27,6 +41,7 @@ app.use((err, req, res, next) => {
 
 async function startServer() {
   try {
+    getSecret();
     if (!process.env.MONGODB_URI) {
       throw new Error("MONGODB_URI is missing. Add it to your .env file.");
     }

@@ -1,6 +1,6 @@
 # AutoFlowAI
 
-AutoFlowAI is a small full-stack workflow manager. The React and Vite frontend uses an Express API to create, view, edit, and delete workflow records stored in MongoDB. Each workflow can contain separately configured email and phone-call actions. The dashboard also supports a saved dark theme.
+AutoFlowAI is a full-stack workflow manager with signup/login and private workflow lists. The React and Vite frontend uses an Express API and MongoDB. Each workflow can contain separate email and phone-call actions, and the dashboard supports a saved dark theme.
 
 ## Project structure
 
@@ -23,7 +23,7 @@ Requirements: Node.js, npm, and a MongoDB database (local MongoDB or MongoDB Atl
    Copy-Item .env.example .env
    ```
 
-   Set `MONGODB_URI` in `BackEnd/.env`. SMTP settings are optional for email actions.
+   Set `MONGODB_URI`, a generated `AUTH_SECRET`, and `FRONTEND_ORIGIN` in `BackEnd/.env`. SMTP settings are optional for email actions. Follow `BackEnd/README.md` for the secret generation command.
 
 2. Start the API in one terminal:
 
@@ -51,6 +51,10 @@ Requirements: Node.js, npm, and a MongoDB database (local MongoDB or MongoDB Atl
 
 | Method | Route | Purpose |
 | --- | --- | --- |
+| `POST` | `/api/auth/signup` | Create an account |
+| `POST` | `/api/auth/login` | Sign in |
+| `POST` | `/api/auth/logout` | Sign out |
+| `GET` | `/api/auth/me` | Get the current account |
 | `POST` | `/api/workflows` | Create a workflow |
 | `GET` | `/api/workflows` | List workflows |
 | `GET` | `/api/workflows/:id` | Get one workflow |
@@ -60,5 +64,5 @@ Requirements: Node.js, npm, and a MongoDB database (local MongoDB or MongoDB Atl
 ## Notes
 
 - Never commit `.env` files, database credentials, or SMTP passwords. The `.env.example` files contain placeholders only.
-- Authentication and per-user workflow access are not implemented yet. Do not put private data in a public deployment until access control is added.
+- Each workflow belongs to the account that created it. Keep `AUTH_SECRET` private, use HTTPS in production, and set `FRONTEND_ORIGIN` to the deployed frontend origin.
 - `Video.mp4` is a large local demo recording and is intentionally excluded from Git.

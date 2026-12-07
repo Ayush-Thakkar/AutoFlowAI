@@ -1,0 +1,192 @@
+const crypto = require("crypto");
+const User = require("../models/User");
+const PartnerInvite = require("../models/PartnerInvite");
+const { createPasswordHash, passwordMatches } = require("../services/authService");
+const { sendPartnerInvite, sendPartnerAccepted } = require("../services/emailService");
+
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVITATION_COOLDOWN_DAYS = 7;
+const safeUser = (user) => ({ id: String(user._id), name: user.name, email: user.email, notificationPreferences: user.notificationPreferences || { inviteUpdates: true } });
+
+async function getAccessOwner(req, ownerId) {
+  const id = ownerId || String(req.user._id);
+  const isSelf = id === String(req.user._id);
+  const adminAccess = (req.user.allowedPartners || []).some((entry) => String(entry.user) === id && entry.role === "admin");
+  if (!isSelf && !adminAccess) return null;
+  return User.findById(id);
+}
+
+async function updateProfile(req, res, next) {
+  try {
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    if (!name || name.length > 80) return res.status(400).json({ message: "Enter a name up to 80 characters." });
+    req.user.name = name;
+    await req.user.save();
+    res.json({ user: safeUser(req.user) });
+  } catch (error) { next(error); }
+}
+
+async function changePassword(req, res, next) {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    const user = await User.findById(req.user._id).select("+passwordSalt +passwordHash");
+    if (!await passwordMatches(currentPassword || "", user.passwordSalt, user.passwordHash)) return res.status(400).json({ message: "Current password is incorrect." });
+    if (typeof newPassword !== "string" || newPassword.length < 8 || newPassword.length > 128) return res.status(400).json({ message: "New password must be between 8 and 128 characters." });
+    const hash = await createPasswordHash(newPassword);
+    user.passwordSalt = hash.passwordSalt;
+    user.passwordHash = hash.passwordHash;
+    await user.save();
+    res.json({ message: "Password updated. Other active sessions remain signed in until they expire." });
+  } catch (error) { next(error); }
+}
+
+async function updateNotifications(req, res, next) {
+  try {
+    const inviteUpdates = req.body?.inviteUpdates;
+    if (typeof inviteUpdates !== "boolean") return res.status(400).json({ message: "Choose whether to receive invitation update emails." });
+    req.user.notificationPreferences = { ...(req.user.notificationPreferences?.toObject?.() || req.user.notificationPreferences || {}), inviteUpdates };
+    await req.user.save();
+    res.json({ user: safeUser(req.user) });
+  } catch (error) { next(error); }
+}
+
+async function listPartners(req, res, next) {
+  try {
+    const owner = await getAccessOwner(req, req.query.ownerId);
+    if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    const user = await owner.populate("allowedPartners.user", "name email");
+    const pending = await PartnerInvite.find({ owner: owner._id, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] }).select("email role status expiresAt rejectedAt createdAt");
+    const adminOwnerIds = (req.user.allowedPartners || []).filter((p) => p.role === "admin").map((p) => p.user);
+    const adminOwners = await User.find({ _id: { $in: adminOwnerIds } }).select("name");
+    const accessAccounts = [{ id: String(req.user._id), name: "My account" }, ...adminOwners.map((account) => ({ id: String(account._id), name: `${account.name}'s account` }))];
+    res.json({ partners: (user.allowedPartners || []).filter((p) => p.user).map((p) => ({ id: String(p.user._id), name: p.user.name, email: p.user.email, role: p.role })), pending, accessAccounts });
+  } catch (error) { next(error); }
+}
+
+async function invitePartner(req, res, next) {
+  try {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const role = req.body?.role;
+    if (!emailPattern.test(email) || email.length > 254) return res.status(400).json({ message: "Enter a valid email address." });
+    if (!["member", "admin"].includes(role)) return res.status(400).json({ message: "Choose member or admin access." });
+    const owner = await getAccessOwner(req, req.body.ownerId);
+    if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    if (email === owner.email) return res.status(400).json({ message: "You cannot invite the account owner." });
+    const existing = await User.findOne({ email }).select("_id");
+    if (existing && owner.allowedPartners.some((entry) => String(entry.user) === String(existing._id))) return res.status(409).json({ message: "This account already has access." });
+
+    const priorInvite = await PartnerInvite.findOne({ owner: owner._id, email });
+    const now = new Date();
+    if (priorInvite?.status === "pending" && priorInvite.expiresAt > now) {
+      return res.status(409).json({ message: "An invitation to this email is already pending." });
+    }
+    if (priorInvite?.status === "rejected" && priorInvite.expiresAt > now) {
+      return res.status(429).json({ message: `This person rejected the invitation. You can invite them again after ${priorInvite.expiresAt.toLocaleString()}.` });
+    }
+
+    const inviteValues = {
+      owner: owner._id,
+      email,
+      role,
+      status: "pending",
+      rejectedAt: null,
+      tokenHash: crypto.createHash("sha256").update(crypto.randomBytes(32)).digest("hex"),
+      expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
+    };
+    const invite = priorInvite
+      ? await PartnerInvite.findOneAndUpdate({ _id: priorInvite._id }, inviteValues, { new: true, runValidators: true })
+      : await PartnerInvite.create(inviteValues);
+    const appUrl = (process.env.FRONTEND_ORIGIN || "http://localhost:5173").split(",")[0].trim().replace(/\/$/, "");
+    try {
+      await sendPartnerInvite({ email, ownerName: owner.name, role, appUrl });
+    } catch (error) {
+      await PartnerInvite.deleteOne({ _id: invite._id });
+      return res.status(503).json({ message: error.message });
+    }
+    res.status(201).json({ message: `Invitation sent to ${email}.` });
+  } catch (error) { next(error); }
+}
+
+async function getIncomingInvitations(req, res, next) {
+  try {
+    const invites = await PartnerInvite.find({ email: req.user.email, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] })
+      .populate("owner", "name email")
+      .sort({ createdAt: -1 });
+    res.json(invites.filter((invite) => invite.owner).map((invite) => ({
+      id: String(invite._id),
+      ownerName: invite.owner.name,
+      ownerEmail: invite.owner.email,
+      role: invite.role,
+      createdAt: invite.createdAt,
+      expiresAt: invite.expiresAt,
+    })));
+  } catch (error) { next(error); }
+}
+
+async function acceptInvite(req, res, next) {
+  try {
+    const invite = await PartnerInvite.findOne({ _id: req.params.inviteId, email: req.user.email, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] });
+    if (!invite) return res.status(404).json({ message: "This invitation is no longer available." });
+    await User.updateOne({ _id: invite.owner, "allowedPartners.user": { $ne: req.user._id } }, { $push: { allowedPartners: { user: req.user._id, role: invite.role } } });
+    await PartnerInvite.deleteOne({ _id: invite._id });
+    const owner = await User.findById(invite.owner);
+    if (owner?.notificationPreferences?.inviteUpdates) {
+      try { await sendPartnerAccepted({ email: owner.email, partnerName: req.user.name }); }
+      catch (error) { console.warn(`Could not send invitation update email: ${error.message}`); }
+    }
+    res.json({ message: "Invitation accepted. Shared workflows are now available." });
+  } catch (error) { next(error); }
+}
+
+async function rejectInvite(req, res, next) {
+  try {
+    const rejectedAt = new Date();
+    const cooldownUntil = new Date(rejectedAt.getTime() + INVITATION_COOLDOWN_DAYS * 24 * 60 * 60 * 1000);
+    const invite = await PartnerInvite.findOneAndUpdate(
+      { _id: req.params.inviteId, email: req.user.email, expiresAt: { $gt: rejectedAt }, $or: [{ status: "pending" }, { status: { $exists: false } }] },
+      { status: "rejected", rejectedAt, expiresAt: cooldownUntil },
+      { new: true }
+    );
+    if (!invite) return res.status(404).json({ message: "This invitation is no longer available." });
+    res.json({ message: `Invitation rejected. The sender can invite you again after ${cooldownUntil.toLocaleString()}.`, cooldownUntil });
+  } catch (error) { next(error); }
+}
+
+async function changePartnerRole(req, res, next) {
+  try {
+    if (!["member", "admin"].includes(req.body?.role)) return res.status(400).json({ message: "Choose member or admin access." });
+    const owner = await getAccessOwner(req, req.query.ownerId);
+    if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    const partner = owner.allowedPartners.find((entry) => String(entry.user) === req.params.partnerId);
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    partner.role = req.body.role;
+    await owner.save();
+    res.json({ message: "Partner access updated." });
+  } catch (error) { next(error); }
+}
+
+async function removePartner(req, res, next) {
+  try {
+    const owner = await getAccessOwner(req, req.query.ownerId);
+    if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    const index = owner.allowedPartners.findIndex((entry) => String(entry.user) === req.params.partnerId);
+    const partner = owner.allowedPartners[index];
+    if (!partner) return res.status(404).json({ message: "Partner not found." });
+    const userId = partner.user;
+    owner.allowedPartners.splice(index, 1);
+    await owner.save();
+    res.json({ message: "Partner access removed." });
+  } catch (error) { next(error); }
+}
+
+async function cancelInvite(req, res, next) {
+  try {
+    const owner = await getAccessOwner(req, req.query.ownerId);
+    if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    const result = await PartnerInvite.findOneAndDelete({ _id: req.params.inviteId, owner: owner._id, $or: [{ status: "pending" }, { status: { $exists: false } }] });
+    if (!result) return res.status(404).json({ message: "Invitation not found." });
+    res.json({ message: "Invitation cancelled." });
+  } catch (error) { next(error); }
+}
+
+module.exports = { updateProfile, changePassword, updateNotifications, listPartners, invitePartner, getIncomingInvitations, acceptInvite, rejectInvite, changePartnerRole, removePartner, cancelInvite };

@@ -1,15 +1,30 @@
 $ErrorActionPreference = "Stop"
 $apiBaseUrl = "http://127.0.0.1:5000/api"
 $pollSeconds = 10
+$launchSpacingSeconds = 8
 $stateDirectory = Join-Path $env:LOCALAPPDATA "AutoFlowAI\CallCompanion"
 $stateFile = Join-Path $stateDirectory "opened-calls.json"
 $logFile = Join-Path $stateDirectory "companion.log"
+$credentialFile = Join-Path $stateDirectory "login.xml"
 
 New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
 
 function Write-Log([string]$message) {
   $line = "{0:u} {1}" -f [DateTime]::UtcNow, $message
   Add-Content -LiteralPath $logFile -Value $line
+}
+
+function Connect-AutoFlow {
+  if (-not (Test-Path -LiteralPath $credentialFile)) {
+    throw "Companion login is missing. Run Setup-Call-Companion.ps1 first."
+  }
+  $savedCredential = Import-Clixml -LiteralPath $credentialFile
+  $loginBody = @{
+    email = $savedCredential.UserName
+    password = $savedCredential.GetNetworkCredential().Password
+  } | ConvertTo-Json -Compress
+  $script:apiSession = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+  Invoke-RestMethod -Uri "$apiBaseUrl/auth/login" -Method Post -Body $loginBody -ContentType "application/json" -WebSession $script:apiSession -TimeoutSec 15 | Out-Null
 }
 
 $mutex = New-Object System.Threading.Mutex($false, "Local\AutoFlowAI.CallCompanion")
@@ -32,10 +47,28 @@ try {
   }
 
   Write-Log "Companion started. Watching $apiBaseUrl"
+  try {
+    Connect-AutoFlow
+    Write-Log "Signed in to the AutoFlowAI account for this Windows user."
+  } catch {
+    Write-Log "Could not sign in to AutoFlowAI: $($_.Exception.Message)"
+    exit 1
+  }
+
   while ($true) {
     try {
-      $workflows = Invoke-RestMethod -Uri "$apiBaseUrl/workflows" -Method Get -TimeoutSec 10
+      try {
+        $workflows = Invoke-RestMethod -Uri "$apiBaseUrl/workflows" -Method Get -WebSession $script:apiSession -TimeoutSec 10
+      } catch {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) {
+          Connect-AutoFlow
+          $workflows = Invoke-RestMethod -Uri "$apiBaseUrl/workflows" -Method Get -WebSession $script:apiSession -TimeoutSec 10
+        } else {
+          throw
+        }
+      }
       $nowUtc = [DateTime]::UtcNow
+      $launchedThisPoll = 0
 
       foreach ($workflow in $workflows) {
         if ($workflow.status -ne "Active" -or -not $workflow.triggerAt) { continue }
@@ -54,8 +87,12 @@ try {
           if ($openedCalls.Contains($callKey)) { continue }
 
           try {
+            if ($launchedThisPoll -gt 0) {
+              Start-Sleep -Seconds $launchSpacingSeconds
+            }
             Start-Process -FilePath "tel:$phone" -ErrorAction Stop
             [void]$openedCalls.Add($callKey)
+            $launchedThisPoll++
             ConvertTo-Json -InputObject @($openedCalls) -Depth 3 | Set-Content -LiteralPath $stateFile -Encoding UTF8
             Write-Log "Opened the Windows tel: handler for a due call in workflow '$($workflow.name)'."
           } catch {

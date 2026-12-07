@@ -1,7 +1,11 @@
 $startupFolder = [Environment]::GetFolderPath("Startup")
 $shortcutPath = Join-Path $startupFolder "AutoFlowAI Call Companion.lnk"
+$credentialFile = Join-Path $env:LOCALAPPDATA "AutoFlowAI\CallCompanion\login.xml"
 if (Test-Path -LiteralPath $shortcutPath) {
   Remove-Item -LiteralPath $shortcutPath -Force
+}
+if (Test-Path -LiteralPath $credentialFile) {
+  Remove-Item -LiteralPath $credentialFile -Force
 }
 
 $companionPath = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "Call-Companion.ps1")).Path

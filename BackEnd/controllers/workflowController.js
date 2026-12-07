@@ -77,7 +77,7 @@ function handleValidationError(error, res, next) {
 
 async function createWorkflow(req, res, next) {
   try {
-    const workflow = await Workflow.create(getWorkflowInput(req.body));
+    const workflow = await Workflow.create({ ...getWorkflowInput(req.body), owner: req.user._id });
     res.status(201).json(workflow);
   } catch (error) {
     handleValidationError(error, res, next);
@@ -86,7 +86,12 @@ async function createWorkflow(req, res, next) {
 
 async function getWorkflows(req, res, next) {
   try {
-    const workflows = await Workflow.find().sort({ createdAt: -1 });
+    const allowedPartners = req.user.allowedPartners || [];
+    const ownerRoles = new Map(allowedPartners.map((partner) => [String(partner.user), partner.role]));
+    const workflows = await Workflow.find({ owner: { $in: [req.user._id, ...ownerRoles.keys()] } }).sort({ createdAt: -1 });
+    for (const workflow of workflows) {
+      workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workflow.owner));
+    }
     res.json(workflows);
   } catch (error) {
     next(error);
@@ -98,7 +103,7 @@ async function getWorkflow(req, res, next) {
     if (!isValidId(req.params.id)) {
       return res.status(400).json({ message: "Invalid workflow ID." });
     }
-    const workflow = await Workflow.findById(req.params.id);
+    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...(req.user.allowedPartners || []).map((p) => p.user)] } });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
     res.json(workflow);
   } catch (error) {
@@ -113,7 +118,7 @@ async function updateWorkflow(req, res, next) {
     }
 
     const input = getWorkflowInput(req.body);
-    const existingWorkflow = await Workflow.findById(req.params.id);
+    const existingWorkflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...(req.user.allowedPartners || []).filter((p) => p.role === "admin").map((p) => p.user)] } });
     if (!existingWorkflow) return res.status(404).json({ message: "Workflow not found." });
 
     const previousTriggerTime = existingWorkflow.triggerAt ? existingWorkflow.triggerAt.getTime() : null;
@@ -134,8 +139,8 @@ async function updateWorkflow(req, res, next) {
       input.actions = existingWorkflow.actions.map((action) => action.toObject());
     }
 
-    const workflow = await Workflow.findByIdAndUpdate(
-      req.params.id,
+    const workflow = await Workflow.findOneAndUpdate(
+      { _id: req.params.id, owner: existingWorkflow.owner },
       { ...input, ...(reminderChanged ? { emailSentAt: null } : {}) },
       { new: true, runValidators: true }
     );
@@ -150,7 +155,7 @@ async function deleteWorkflow(req, res, next) {
     if (!isValidId(req.params.id)) {
       return res.status(400).json({ message: "Invalid workflow ID." });
     }
-    const workflow = await Workflow.findByIdAndDelete(req.params.id);
+    const workflow = await Workflow.findOneAndDelete({ _id: req.params.id, owner: { $in: [req.user._id, ...(req.user.allowedPartners || []).filter((p) => p.role === "admin").map((p) => p.user)] } });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
     res.json({ message: "Workflow deleted successfully." });
   } catch (error) {

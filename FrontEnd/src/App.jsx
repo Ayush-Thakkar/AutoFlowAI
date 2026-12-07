@@ -4,16 +4,20 @@ import logo from "../Logo.png";
 import {
   Activity,
   ArrowDownUp,
+  Bell,
   ChevronDown,
+  ChevronRight,
+  CircleHelp,
   Clock3,
   Command,
-  LayoutDashboard,
+  LogOut,
   Mail,
   MoreHorizontal,
   Moon,
   Plus,
   Phone,
   Search,
+  Settings,
   Sparkles,
   Sun,
   Trash2,
@@ -23,6 +27,7 @@ import {
 
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "http://localhost:5000/api",
+  withCredentials: true,
 });
 
 const emptyForm = { name: "", description: "", status: "Active", triggerAt: "", actions: [] };
@@ -31,14 +36,40 @@ function friendlyError(error) {
   return error.response?.data?.message || "Could not reach the backend. Check that the API and MongoDB are running.";
 }
 
+function getProfileName(name) {
+  const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length > 1) return `${parts[0]} ${parts[parts.length - 1]}`;
+  return parts[0] || "Account";
+}
+
 function App() {
+  const [user, setUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authMode, setAuthMode] = useState("signup");
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", confirmPassword: "" });
+  const [authSaving, setAuthSaving] = useState(false);
   const [workflows, setWorkflows] = useState([]);
   const [loading, setLoading] = useState(true);
   const [apiStatus, setApiStatus] = useState("checking");
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
-  const [modalOpen, setModalOpen] = useState(false);
+  const [activePage, setActivePage] = useState("workflows");
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [accountDialog, setAccountDialog] = useState("");
+  const [settingsSection, setSettingsSection] = useState("Profile");
+  const [settingsMessage, setSettingsMessage] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const [profileForm, setProfileForm] = useState({ name: "" });
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: "", newPassword: "", confirmPassword: "" });
+  const [partners, setPartners] = useState([]);
+  const [pendingInvites, setPendingInvites] = useState([]);
+  const [accessAccounts, setAccessAccounts] = useState([]);
+  const [accessOwnerId, setAccessOwnerId] = useState("");
+  const [partnerForm, setPartnerForm] = useState({ email: "", role: "member" });
+  const [partnerLoading, setPartnerLoading] = useState(false);
+  const [incomingInvitations, setIncomingInvitations] = useState([]);
+  const [invitationLoading, setInvitationLoading] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
@@ -49,6 +80,18 @@ function App() {
     localStorage.setItem("autoflow-theme", theme);
   }, [theme]);
 
+  useEffect(() => {
+    if (!user) return undefined;
+    const refresh = async () => {
+      try {
+        const { data } = await api.get("/auth/invitations");
+        setIncomingInvitations(data);
+      } catch { /* Keep the last notification count if a refresh is temporarily unavailable. */ }
+    };
+    const timer = window.setInterval(refresh, 30000);
+    return () => window.clearInterval(timer);
+  }, [user]);
+
   async function loadWorkflows() {
     setLoading(true);
     setError("");
@@ -57,6 +100,11 @@ function App() {
       setWorkflows(data);
       setApiStatus("ready");
     } catch (requestError) {
+      if (requestError.response?.status === 401) {
+        setUser(null);
+        setAuthMode("login");
+        setWorkflows([]);
+      }
       setError(friendlyError(requestError));
       setApiStatus("offline");
     } finally {
@@ -66,24 +114,222 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
-    api.get("/workflows")
-      .then(({ data }) => {
+    api.get("/auth/me")
+      .then(async ({ data: session }) => {
         if (!cancelled) {
-          setWorkflows(data);
-          setApiStatus("ready");
+          setUser(session.user);
+          setAuthMode("login");
+          try {
+            const { data } = await api.get("/workflows");
+            if (!cancelled) setWorkflows(data);
+            if (!cancelled) setApiStatus("ready");
+          } catch (requestError) {
+            if (!cancelled) {
+              if (requestError.response?.status === 401) {
+                setUser(null);
+                setAuthMode("login");
+                setWorkflows([]);
+              }
+              setError(friendlyError(requestError));
+              setApiStatus("offline");
+            }
+          }
+          if (!cancelled) await loadIncomingInvitations();
         }
       })
       .catch((requestError) => {
         if (!cancelled) {
-          setError(friendlyError(requestError));
-          setApiStatus("offline");
+          if (requestError.response?.status === 401) {
+            setAuthMode("signup");
+            setApiStatus("ready");
+          } else {
+            setError(friendlyError(requestError));
+            setApiStatus("offline");
+          }
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setAuthChecking(false);
+        }
       });
     return () => { cancelled = true; };
   }, []);
+
+  async function submitAuth(event) {
+    event.preventDefault();
+    setError("");
+    if (authMode === "signup" && authForm.password !== authForm.confirmPassword) {
+      setError("The passwords do not match.");
+      return;
+    }
+
+    setAuthSaving(true);
+    try {
+      const endpoint = authMode === "signup" ? "/auth/signup" : "/auth/login";
+      const { data } = await api.post(endpoint, {
+        ...(authMode === "signup" ? { name: authForm.name } : {}),
+        email: authForm.email,
+        password: authForm.password,
+      });
+      setUser(data.user);
+      setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
+      setAuthMode("login");
+      setApiStatus("ready");
+      await loadWorkflows();
+      await loadIncomingInvitations();
+    } catch (requestError) {
+      if (requestError.response?.status === 401) {
+        setUser(null);
+        setAuthMode("login");
+        setWorkflows([]);
+      }
+      setError(friendlyError(requestError));
+    } finally {
+      setAuthSaving(false);
+    }
+  }
+
+  async function signOut() {
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      setApiStatus("offline");
+    } finally {
+      setUser(null);
+      setWorkflows([]);
+      setIncomingInvitations([]);
+      setForm(emptyForm);
+      setEditing(null);
+      setActivePage("workflows");
+      setAuthMode("login");
+      setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
+      setProfileMenuOpen(false);
+      setAccountDialog("");
+      setError("");
+    }
+  }
+
+  function openAccountDialog(name) {
+    setProfileMenuOpen(false);
+    setAccountDialog(name);
+    setSettingsError("");
+    setSettingsMessage("");
+    if (name === "settings") {
+      setSettingsSection("Profile");
+      setProfileForm({ name: user?.name || "" });
+      setAccessOwnerId(user?.id || "");
+      loadPartners(user?.id || "");
+      loadIncomingInvitations();
+    }
+  }
+
+  function openNotifications() {
+    openAccountDialog("settings");
+    setSettingsSection("Notifications");
+  }
+
+  async function loadPartners(ownerId = accessOwnerId || user?.id) {
+    try {
+      const { data } = await api.get("/auth/partners", { params: ownerId ? { ownerId } : {} });
+      setPartners(data.partners || []);
+      setPendingInvites(data.pending || []);
+      setAccessAccounts(data.accessAccounts || []);
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function loadIncomingInvitations() {
+    setInvitationLoading(true);
+    setSettingsError("");
+    try {
+      const { data } = await api.get("/auth/invitations");
+      setIncomingInvitations(data);
+      return data;
+    } catch (requestError) {
+      setSettingsError(friendlyError(requestError));
+      return [];
+    } finally { setInvitationLoading(false); }
+  }
+
+  async function respondToInvitation(invitation, response) {
+    setSettingsError("");
+    setSettingsMessage("");
+    try {
+      const { data } = await api.post(`/auth/invitations/${invitation.id}/${response}`);
+      setSettingsMessage(data.message);
+      await loadIncomingInvitations();
+      if (response === "accept") await loadWorkflows();
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    try {
+      const { data } = await api.patch("/auth/profile", profileForm);
+      setUser((current) => ({ ...current, ...data.user }));
+      setSettingsMessage("Profile updated.");
+      setSettingsError("");
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function changePassword(event) {
+    event.preventDefault();
+    if (passwordForm.newPassword !== passwordForm.confirmPassword) return setSettingsError("The new passwords do not match.");
+    try {
+      const { data } = await api.patch("/auth/password", passwordForm);
+      setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+      setSettingsMessage(data.message);
+      setSettingsError("");
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function invitePartner(event) {
+    event.preventDefault();
+    setPartnerLoading(true);
+    setSettingsError("");
+    try {
+      const { data } = await api.post("/auth/partners/invites", { ...partnerForm, ownerId: accessOwnerId });
+      setSettingsMessage(data.message);
+      setPartnerForm({ email: "", role: "member" });
+      await loadPartners();
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+    finally { setPartnerLoading(false); }
+  }
+
+  async function updatePartner(partner, role) {
+    try { await api.patch(`/auth/partners/${partner.id}`, { role }, { params: { ownerId: accessOwnerId } }); await loadPartners(); setSettingsMessage("Partner access updated."); }
+    catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function removePartner(partner) {
+    try { await api.delete(`/auth/partners/${partner.id}`, { params: { ownerId: accessOwnerId } }); await loadPartners(); setSettingsMessage("Partner access removed."); }
+    catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function cancelInvite(invite) {
+    try { await api.delete(`/auth/partners/invites/${invite._id}`, { params: { ownerId: accessOwnerId } }); await loadPartners(); setSettingsMessage("Invitation cancelled."); }
+    catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function updateInviteNotifications(enabled) {
+    try {
+      const { data } = await api.patch("/auth/notifications", { inviteUpdates: enabled });
+      setUser((current) => ({ ...current, ...data.user }));
+      setSettingsError("");
+      setSettingsMessage("Notification preference saved.");
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  function exportData() {
+    const data = JSON.stringify({ exportedAt: new Date().toISOString(), account: user, workflows }, null, 2);
+    const url = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "autoflowai-data.json";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
 
   const visibleWorkflows = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -97,10 +343,12 @@ function App() {
   function openCreate() {
     setEditing(null);
     setForm(emptyForm);
-    setModalOpen(true);
+    setError("");
+    setActivePage("create");
   }
 
   function openEdit(workflow) {
+    setError("");
     setEditing(workflow);
     const existingActions = workflow.actions?.length
       ? workflow.actions.map(({ type, recipientEmail, recipientPhone, subject, message }) => ({
@@ -119,7 +367,7 @@ function App() {
       triggerAt: toLocalDateTime(workflow.triggerAt),
       actions: existingActions,
     });
-    setModalOpen(true);
+    setActivePage("create");
   }
 
   function addAction(type) {
@@ -166,8 +414,13 @@ function App() {
         const { data } = await api.post("/workflows", workflowInput);
         setWorkflows((items) => [data, ...items]);
       }
-      setModalOpen(false);
+      setActivePage("workflows");
     } catch (requestError) {
+      if (requestError.response?.status === 401) {
+        setUser(null);
+        setAuthMode("login");
+        setWorkflows([]);
+      }
       setError(friendlyError(requestError));
     } finally {
       setSaving(false);
@@ -181,6 +434,11 @@ function App() {
       await api.delete(`/workflows/${workflow._id}`);
       setWorkflows((items) => items.filter((item) => item._id !== workflow._id));
     } catch (requestError) {
+      if (requestError.response?.status === 401) {
+        setUser(null);
+        setAuthMode("login");
+        setWorkflows([]);
+      }
       setError(friendlyError(requestError));
     }
   }
@@ -188,44 +446,78 @@ function App() {
   const activeCount = workflows.filter((item) => item.status === "Active").length;
   const latestWorkflow = workflows.reduce((latest, item) =>
     !latest || new Date(item.updatedAt) > new Date(latest.updatedAt) ? item : latest, null);
+  const profileName = getProfileName(user?.name);
+  const profileInitial = user?.name?.trim()?.charAt(0)?.toUpperCase() || "A";
+
+  if (authChecking) {
+    return <div className="auth-loading"><div className="loader" /><span>Checking your account…</span></div>;
+  }
+
+  if (!user) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-card">
+          <a className="auth-brand" href="#top"><img src={logo} alt="" />AutoFlowAI</a>
+          <div className="auth-heading">
+            <span className="eyebrow"><span className="eyebrow-dot" />YOUR WORKSPACE</span>
+            <h1>{authMode === "signup" ? "Create your account" : "Welcome back"}</h1>
+            <p>{authMode === "signup" ? "Start building workflows that fit your routine." : "Sign in to open your workflows."}</p>
+          </div>
+          {error && <div className="auth-alert" role="alert">{error}</div>}
+          <form className="auth-form" onSubmit={submitAuth}>
+            {authMode === "signup" && <label className="form-label">Full name<input autoComplete="name" maxLength={80} required value={authForm.name} onChange={(event) => setAuthForm({ ...authForm, name: event.target.value })} placeholder="Your name" /></label>}
+            <label className="form-label">Email address<input type="email" autoComplete="email" maxLength={254} required value={authForm.email} onChange={(event) => setAuthForm({ ...authForm, email: event.target.value })} placeholder="you@example.com" /></label>
+            <label className="form-label">Password<input type="password" autoComplete={authMode === "signup" ? "new-password" : "current-password"} minLength={8} maxLength={128} required value={authForm.password} onChange={(event) => setAuthForm({ ...authForm, password: event.target.value })} placeholder="At least 8 characters" /></label>
+            {authMode === "signup" && <label className="form-label">Confirm password<input type="password" autoComplete="new-password" minLength={8} maxLength={128} required value={authForm.confirmPassword} onChange={(event) => setAuthForm({ ...authForm, confirmPassword: event.target.value })} placeholder="Enter your password again" /></label>}
+            <button className="primary-button auth-submit" type="submit" disabled={authSaving}>{authSaving ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in"}</button>
+          </form>
+          <p className="auth-switch">{authMode === "signup" ? "Already have an account?" : "New to AutoFlowAI?"} <button type="button" onClick={() => { setError(""); setAuthMode((mode) => mode === "signup" ? "login" : "signup"); }}>{authMode === "signup" ? "Sign in" : "Create an account"}</button></p>
+          <p className="auth-footnote">Your account has its own private workflows.</p>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#top" aria-label="AutoFlowAI home"><img src={logo} alt="" />AutoFlowAI</a>
-        <div className="workspace-switch">
-          <span className="workspace-avatar">A</span>
-          <span className="workspace-copy"><strong>My workspace</strong><small>Free plan</small></span>
-          <ChevronDown size={15} />
-        </div>
         <div className="nav-label">WORKSPACE</div>
         <nav className="main-nav" aria-label="Main navigation">
-          <a className="nav-item" href="#overview"><LayoutDashboard size={17} /> Overview</a>
-          <a className="nav-item active" href="#workflows"><WorkflowIcon size={17} /> Workflows <span className="nav-count">{workflows.length}</span></a>
+          <button className={`nav-item ${activePage === "workflows" ? "active" : ""}`} onClick={() => setActivePage("workflows")}><WorkflowIcon size={17} /> Workflows <span className="nav-count">{workflows.length}</span></button>
+          <button className={`nav-item ${activePage === "create" ? "active" : ""}`} onClick={openCreate}><Plus size={17} /> Create Workflow</button>
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-user">
-            <span className="user-avatar">A</span>
-            <span className="workspace-copy"><strong>Ayush Thakkar</strong><small>Personal workspace</small></span>
-            <MoreHorizontal size={18} />
-          </div>
+          {profileMenuOpen && <div className="profile-menu-backdrop" onMouseDown={() => setProfileMenuOpen(false)} />}
+          {profileMenuOpen && <section className="profile-menu" aria-label="Account menu">
+              <div className="profile-menu-title">{profileName}</div>
+              <button className="profile-menu-item" onClick={() => openAccountDialog("settings")}><Settings size={16} /><span>Settings</span><ChevronRight size={15} /></button>
+              <button className="profile-menu-item" onClick={() => openAccountDialog("help")}><CircleHelp size={16} /><span>Help</span><ChevronRight size={15} /></button>
+              <div className="profile-menu-divider" />
+              <button className="profile-menu-item profile-menu-logout" onClick={() => openAccountDialog("logout")}><LogOut size={16} /><span>Log out</span><ChevronRight size={15} /></button>
+          </section>}
+          <button className="profile-trigger" aria-haspopup="menu" aria-expanded={profileMenuOpen} onClick={() => setProfileMenuOpen((open) => !open)}>
+            <span className="profile-avatar">{profileInitial}</span><span className="profile-trigger-name">{profileName}</span><MoreHorizontal size={19} />
+          </button>
         </div>
       </aside>
 
       <main className="main-area" id="top">
         <header className="topbar">
-          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>Workflows</strong></div>
+          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activePage === "create" ? (editing ? "Edit Workflow" : "Create Workflow") : "Workflows"}</strong></div>
           <div className="topbar-right">
             <span className={`connection-indicator connection-${apiStatus}`}><span />{apiStatus === "checking" ? "Connecting..." : apiStatus === "offline" ? "API unavailable" : "API connected"}</span>
+            <button className="notification-button" onClick={openNotifications} aria-label={`${incomingInvitations.length} pending invitations. Open notifications`} title="Notifications"><Bell size={17} />{incomingInvitations.length > 0 && <span>{incomingInvitations.length}</span>}</button>
             <button className="theme-toggle" onClick={() => setTheme((current) => current === "light" ? "dark" : "light")} aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} title={`Switch to ${theme === "light" ? "dark" : "light"} theme`}>
               {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
               <span>{theme === "light" ? "Dark" : "Light"}</span>
             </button>
-            <span className="top-avatar">A</span>
           </div>
         </header>
 
         <div className="content-wrap">
+          {error && <div className="alert" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={16} /></button></div>}
+          {activePage === "workflows" && <>
           <section className="page-heading" id="overview">
             <div>
               <div className="eyebrow"><span className="eyebrow-dot" />YOUR AUTOMATION SPACE</div>
@@ -235,12 +527,10 @@ function App() {
             <button className="primary-button" onClick={openCreate}><Plus size={17} />Create workflow</button>
           </section>
 
-          {error && <div className="alert" role="alert"><span>{error}</span><button onClick={() => setError("")} aria-label="Dismiss"><X size={16} /></button></div>}
-
           <section className="stats-grid" aria-label="Workflow summary">
-            <article className="stat-card"><div className="stat-top"><span>Total workflows</span><span className="stat-icon violet"><WorkflowIcon size={17} /></span></div><strong>{workflows.length}</strong><small>In your workspace</small></article>
-            <article className="stat-card"><div className="stat-top"><span>Active</span><span className="stat-icon green"><Activity size={17} /></span></div><strong>{activeCount}</strong><small>Ready to run</small></article>
-            <article className="stat-card"><div className="stat-top"><span>Last updated</span><span className="stat-icon amber"><Clock3 size={17} /></span></div><strong className="last-updated">{latestWorkflow ? formatDate(latestWorkflow.updatedAt) : "—"}</strong><small>Most recent change</small></article>
+            <article className="stat-card stat-total"><div className="stat-top"><span>Total workflows</span><span className="stat-icon violet"><WorkflowIcon size={17} /></span></div><strong>{workflows.length}</strong><small>In your workspace</small></article>
+            <article className="stat-card stat-active"><div className="stat-top"><span>Active</span><span className="stat-icon green"><Activity size={17} /></span></div><strong>{activeCount}</strong><small>Ready to run</small></article>
+            <article className="stat-card stat-updated"><div className="stat-top"><span>Last updated</span><span className="stat-icon amber"><Clock3 size={17} /></span></div><strong className="last-updated">{latestWorkflow ? formatDate(latestWorkflow.updatedAt) : "—"}</strong><small>Most recent change</small></article>
           </section>
 
           <section className="workflow-section" id="workflows">
@@ -258,7 +548,7 @@ function App() {
                 <div className="empty-state"><div className="loader" /><strong>Loading workflows</strong><p>Connecting to your workspace...</p></div>
               ) : visibleWorkflows.length ? (
                 <div className="workflow-list">
-                  {visibleWorkflows.map((workflow, index) => (
+                  {visibleWorkflows.map((workflow) => (
                     <article className="workflow-row" key={workflow._id}>
                       <div className="workflow-info">
                         <div className="workflow-text">
@@ -270,7 +560,7 @@ function App() {
                       </div>
                       <div><span className={`status-pill ${workflow.status === "Active" ? "status-active" : "status-paused"}`}><i />{workflow.status}</span></div>
                       <div className="updated-cell">{formatDate(workflow.updatedAt)}</div>
-                      <div className="row-actions"><button onClick={() => openEdit(workflow)} className="row-action">Edit</button><button onClick={() => deleteWorkflow(workflow)} className="row-action delete-action">Delete</button></div>
+                      <div className="row-actions">{workflow.accessRole !== "member" ? <><button onClick={() => openEdit(workflow)} className="row-action">Edit</button><button onClick={() => deleteWorkflow(workflow)} className="row-action delete-action">Delete</button></> : <span className="shared-view-label">Shared with you</span>}</div>
                     </article>
                   ))}
                 </div>
@@ -286,60 +576,78 @@ function App() {
             <div className="list-footer"><span>Showing {visibleWorkflows.length} of {workflows.length} workflows</span><span>AutoFlowAI <b>·</b> Simple automation management</span></div>
           </section>
           <footer className="page-footer"><span>Made for smoother workdays.</span><span><Sparkles size={14} />A little more flow, every day.</span></footer>
-        </div>
-      </main>
+          </>}
 
-      {modalOpen && (
-        <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModalOpen(false); }}>
-          <section className="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-            <div className="modal-heading"><div><span className="modal-kicker">WORKFLOW DETAILS</span><h2 id="modal-title">{editing ? "Edit workflow" : "Create a workflow"}</h2></div><button className="icon-button" onClick={() => setModalOpen(false)} aria-label="Close"><X size={19} /></button></div>
-            <p className="modal-description">Give this workflow a clear name so it’s easy to find later.</p>
-            <form onSubmit={saveWorkflow}>
-              <label className="form-label">Workflow name <span>*</span><input autoFocus maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Enter Workflow Name" /></label>
-              <label className="form-label">Description <small>OPTIONAL</small><textarea maxLength={500} rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="About the workflow" /></label>
-              <label className="form-label">Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Active</option><option>Paused</option></select></label>
+          {activePage === "create" && <section className="create-page">
+            <section className="page-heading create-page-heading">
+              <div><div className="eyebrow"><span className="eyebrow-dot" />WORKFLOW BUILDER</div><h1>{editing ? "Edit workflow" : "Create workflow"}</h1><p className="page-subtitle">Set up the workflow and choose the actions it should perform.</p></div>
+            </section>
+            <form className="workflow-editor" onSubmit={saveWorkflow}>
+              <div className="editor-fields">
+                <label className="form-label">Workflow name <span>*</span><input autoFocus maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Enter Workflow Name" /></label>
+                <label className="form-label">Description <small>OPTIONAL</small><textarea maxLength={500} rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="About the workflow" /></label>
+                <label className="form-label">Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Active</option><option>Paused</option></select></label>
+              </div>
               <div className="schedule-fields">
                 <span className="reminder-heading">Run schedule</span>
                 <p>Choose when this workflow should run. Any actions below will run at this time.</p>
                 <label className="form-label">Run at<input type="datetime-local" value={form.triggerAt} required={form.actions.length > 0} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
               </div>
               <section className="actions-builder" aria-label="Workflow actions">
-                <div className="actions-builder-heading"><div><h3>Actions</h3><p>Add the steps this workflow should perform.</p></div><span>{form.actions.length} added</span></div>
+                <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Email and call are separate actions; add either one or both to this workflow.</p></div><span>{form.actions.length} added</span></div>
                 {form.actions.length > 0 && <div className="action-cards">
                   {form.actions.map((action) => (
                     <article className={`action-card action-card-${action.type}`} key={action.clientKey}>
                       <div className="action-card-heading">
                         <span className={`action-card-icon action-card-icon-${action.type}`}>{action.type === "email" ? <Mail size={16} /> : <Phone size={16} />}</span>
-                        <div><strong>{action.type === "email" ? "Send an email" : "Make a phone call"}</strong><small>{action.type === "email" ? "Email action" : "Call action"}</small></div>
+                        <div><strong>{action.type === "email" ? "Email" : "Phone call"}</strong><small>{action.type === "email" ? "Email functionality" : "Call functionality"}</small></div>
                         <button type="button" className="remove-action" onClick={() => removeAction(action.clientKey)} aria-label={`Remove ${action.type} action`} title="Remove action"><Trash2 size={15} /></button>
                       </div>
-                      {action.type === "email" ? (
-                        <>
-                          <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
-                          <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
-                          <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message" /></label>
-                        </>
-                      ) : (
-                        <>
-                          <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
-                          <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
-                          <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
-                        </>
-                      )}
+                      {action.type === "email" ? <>
+                        <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
+                        <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
+                        <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message" /></label>
+                      </> : <>
+                        <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
+                        <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
+                        <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
+                      </>}
                     </article>
                   ))}
                 </div>}
-                {form.actions.length === 0 && <p className="no-actions-hint">No actions yet. Add an email, a phone call, or both.</p>}
+                {form.actions.length === 0 && <p className="no-actions-hint">Add an email action, a call action, or both.</p>}
                 <div className="add-action-buttons">
                   <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add email</button>
                   <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add call</button>
                 </div>
               </section>
-              <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModalOpen(false)}>Cancel</button><button type="submit" className="primary-button" disabled={saving}>{saving ? "Saving..." : editing ? "Save changes" : <><Plus size={16} />Create workflow</>}</button></div>
+              <div className="editor-actions"><button type="button" className="secondary-button" onClick={() => { setError(""); setActivePage("workflows"); }}>Cancel</button><button type="submit" className="primary-button" disabled={saving}>{saving ? "Saving..." : editing ? "Save changes" : <><Plus size={16} />Create workflow</>}</button></div>
             </form>
-          </section>
+          </section>}
         </div>
-      )}
+      </main>
+
+      {accountDialog === "settings" && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccountDialog(""); }}>
+        <section className="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+          <div className="modal-heading"><div><span className="modal-kicker">ACCOUNT</span><h2 id="settings-title">Settings</h2><p className="modal-description">Manage your profile and workspace access.</p></div><button className="icon-button" onClick={() => setAccountDialog("")} aria-label="Close settings"><X size={18} /></button></div>
+          <div className="settings-layout">
+            <nav className="settings-nav" aria-label="Settings sections">{["Profile", "Security and Data", "Users", "Notifications"].map((section) => <button key={section} className={settingsSection === section ? "selected" : ""} onClick={() => { setSettingsSection(section); setSettingsError(""); setSettingsMessage(""); if (section === "Notifications") loadIncomingInvitations(); }}>{section === "Users" ? "Users (Allowed partners)" : section}</button>)}</nav>
+            <div className="settings-content">
+              {settingsMessage && <p className="settings-success" role="status">{settingsMessage}</p>}{settingsError && <p className="settings-error" role="alert">{settingsError}</p>}
+              {settingsSection === "Profile" && <section><h3>Profile</h3><p className="settings-copy">Update the name shown to collaborators. Your email is used to sign in.</p><form onSubmit={saveProfile}><label className="form-label">Full name<input required maxLength={80} value={profileForm.name} onChange={(event) => setProfileForm({ name: event.target.value })} /></label><label className="form-label">Email address<input value={user.email} readOnly /></label><button className="primary-button" type="submit">Save profile</button></form></section>}
+              {settingsSection === "Security and Data" && <section><h3>Security and Data</h3><p className="settings-copy">Change your password or download a copy of your account and workflows.</p><form onSubmit={changePassword}><label className="form-label">Current password<input type="password" autoComplete="current-password" required value={passwordForm.currentPassword} onChange={(event) => setPasswordForm({ ...passwordForm, currentPassword: event.target.value })} /></label><label className="form-label">New password<input type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={passwordForm.newPassword} onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })} /></label><label className="form-label">Confirm new password<input type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={passwordForm.confirmPassword} onChange={(event) => setPasswordForm({ ...passwordForm, confirmPassword: event.target.value })} /></label><button className="primary-button" type="submit">Change password</button></form><div className="settings-data-export"><div><strong>Export your data</strong><p>Download your account details and workflows as a JSON file.</p></div><button className="secondary-button" onClick={exportData}>Download data</button></div></section>}
+              {settingsSection === "Users" && <section><h3>Users (Allowed partners)</h3><p className="settings-copy">Invite people by email. Members can view workflows; admins can edit workflows and manage access.</p>{accessAccounts.length > 1 && <label className="form-label">Manage access for<select value={accessOwnerId} onChange={(event) => { setAccessOwnerId(event.target.value); loadPartners(event.target.value); }} >{accessAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>}<form className="partner-invite-form" onSubmit={invitePartner}><label className="form-label">Email address<input type="email" required maxLength={254} value={partnerForm.email} onChange={(event) => setPartnerForm({ ...partnerForm, email: event.target.value })} placeholder="person@example.com" /></label><label className="form-label">Role<select value={partnerForm.role} onChange={(event) => setPartnerForm({ ...partnerForm, role: event.target.value })}><option value="member">Member — view workflows</option><option value="admin">Admin — edit and manage access</option></select></label><button className="primary-button" disabled={partnerLoading}>{partnerLoading ? "Sending…" : "Send invitation"}</button></form><div className="partner-list"><h4>People with access</h4>{partners.length === 0 && <p className="settings-empty">No partners yet.</p>}{partners.map((partner) => <div className="partner-row" key={partner.id}><div><strong>{partner.name}</strong><small>{partner.email}</small></div><select aria-label={`Role for ${partner.name}`} value={partner.role} onChange={(event) => updatePartner(partner, event.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><button className="row-action delete-action" onClick={() => removePartner(partner)}>Remove</button></div>)}</div>{pendingInvites.length > 0 && <div className="partner-list"><h4>Pending invitations</h4>{pendingInvites.map((invite) => <div className="partner-row" key={invite._id}><div><strong>{invite.email}</strong><small>{invite.role} · expires {formatDate(invite.expiresAt)}</small></div><button className="row-action delete-action" onClick={() => cancelInvite(invite)}>Cancel</button></div>)}</div>}<p className="settings-footnote">Invitation email requires SMTP to be configured in the backend.</p></section>}
+              {settingsSection === "Notifications" && <section><h3>Notifications</h3><p className="settings-copy">Review collaboration invitations sent to your account.</p><div className="invitation-inbox"><div className="invitation-inbox-heading"><h4>Invitations</h4><button className="inbox-refresh" onClick={loadIncomingInvitations}>Refresh</button></div>{invitationLoading ? <p className="settings-empty">Checking for invitations…</p> : incomingInvitations.length === 0 ? <p className="settings-empty">You have no pending invitations.</p> : incomingInvitations.map((invitation) => <article className="inbox-invitation" key={invitation.id}><div className="inbox-invitation-copy"><strong>{invitation.ownerName} invited you</strong><span>{invitation.ownerEmail}</span><p>Role: <b>{invitation.role}</b> · Expires {formatDate(invitation.expiresAt)}</p><small>{invitation.role === "member" ? "You can view their workflows." : "You can edit workflows and manage partner access."}</small></div><div className="inbox-invitation-actions"><button className="secondary-button invitation-reject" onClick={() => respondToInvitation(invitation, "reject")}>Reject</button><button className="primary-button" onClick={() => respondToInvitation(invitation, "accept")}>Accept</button></div></article>)}</div><label className="setting-toggle"><span><strong>Invitation update emails</strong><small>Email me when a collaborator accepts my invitation.</small></span><input type="checkbox" checked={user.notificationPreferences?.inviteUpdates !== false} onChange={(event) => updateInviteNotifications(event.target.checked)} /></label><p className="settings-footnote">Workflow email and call actions are controlled separately in each workflow.</p></section>}
+            </div>
+          </div>
+          <div className="modal-actions"><button className="secondary-button" onClick={() => setAccountDialog("")}>Close</button></div>
+        </section>
+      </div>}
+
+      {accountDialog === "help" && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccountDialog(""); }}><section className="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title"><div className="modal-heading"><div><span className="modal-kicker">SUPPORT</span><h2 id="help-title">Help</h2><p className="modal-description">Quick reference for using AutoFlowAI.</p></div><button className="icon-button" onClick={() => setAccountDialog("")} aria-label="Close help"><X size={18} /></button></div><div className="help-sections"><section><h3>Create a workflow</h3><p>Open Create Workflow, add a name, choose a run time, then add email or call actions. Save to schedule it.</p></section><section><h3>Email actions</h3><p>Emails are sent by the backend. SMTP credentials must be configured in the backend environment.</p></section><section><h3>Phone actions</h3><p>Phone actions are handled by the AutoFlowAI Windows companion. It opens your phone link when the workflow is due; the call itself uses your phone and carrier.</p></section><section><h3>Shared access</h3><p>Invite collaborators from Settings → Users. Members can view shared workflows, and admins can edit them.</p></section></div><div className="modal-actions"><button className="secondary-button" onClick={() => setAccountDialog("")}>Close</button></div></section></div>}
+
+      {accountDialog === "logout" && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccountDialog(""); }}><section className="modal logout-modal" role="dialog" aria-modal="true" aria-labelledby="logout-title"><div className="modal-heading"><div><span className="modal-kicker">ACCOUNT</span><h2 id="logout-title">Log out?</h2><p className="modal-description">You’ll need to sign in again to access your workflows.</p></div><button className="icon-button" onClick={() => setAccountDialog("")} aria-label="Close"><X size={18} /></button></div><div className="modal-actions"><button className="secondary-button" onClick={() => setAccountDialog("")}>Cancel</button><button className="primary-button logout-confirm" onClick={signOut}>Log out</button></div></section></div>}
+
     </div>
   );
 }
