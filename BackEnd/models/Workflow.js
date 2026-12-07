@@ -1,5 +1,24 @@
 const mongoose = require("mongoose");
 
+const workflowActionSchema = new mongoose.Schema({
+  type: {
+    type: String,
+    enum: ["email", "call"],
+    required: true,
+  },
+  recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
+  recipientPhone: { type: String, trim: true, default: "" },
+  subject: { type: String, trim: true, maxlength: 160, default: "" },
+  message: { type: String, trim: true, maxlength: 1000, default: "" },
+  lastAttemptedFor: { type: Date, default: null },
+  executionStatus: {
+    type: String,
+    enum: ["Pending", "Processing", "Ready", "Sent", "Failed"],
+    default: "Pending",
+  },
+  executionError: { type: String, default: "" },
+});
+
 const workflowSchema = new mongoose.Schema(
   {
     name: {
@@ -33,6 +52,10 @@ const workflowSchema = new mongoose.Schema(
     emailSentAt: {
       type: Date,
       default: null,
+    },
+    actions: {
+      type: [workflowActionSchema],
+      default: [],
     },
   },
   { timestamps: true }

@@ -1,13 +1,14 @@
 # AutoFlowAI
 
-AutoFlowAI is a small full-stack workflow manager. The React and Vite frontend uses an Express API to create, view, edit, and delete workflow records stored in MongoDB. Workflows can also have an optional email reminder when SMTP is configured.
+AutoFlowAI is a small full-stack workflow manager. The React and Vite frontend uses an Express API to create, view, edit, and delete workflow records stored in MongoDB. Each workflow can contain separately configured email and phone-call actions. The dashboard also supports a saved dark theme.
 
 ## Project structure
 
 ```text
 AutoFlowAI/
 ├── FrontEnd/   React + Vite application
-└── BackEnd/    Express API + MongoDB model
+├── BackEnd/    Express API + MongoDB model
+└── CallCompanion/ Optional Windows helper for scheduled call actions
 ```
 
 ## Run locally
@@ -22,7 +23,7 @@ Requirements: Node.js, npm, and a MongoDB database (local MongoDB or MongoDB Atl
    Copy-Item .env.example .env
    ```
 
-   Set `MONGODB_URI` in `BackEnd/.env`. SMTP settings are optional; add them only if you want reminder emails to send.
+   Set `MONGODB_URI` in `BackEnd/.env`. SMTP settings are optional for email actions.
 
 2. Start the API in one terminal:
 
@@ -43,6 +44,8 @@ Requirements: Node.js, npm, and a MongoDB database (local MongoDB or MongoDB Atl
    ```
 
    Open the local URL printed by Vite. `VITE_API_URL` defaults to `http://localhost:5000/api`.
+
+4. To open scheduled call actions automatically on this Windows PC, follow `CallCompanion/README.md`. The companion must be running, and the computer must be awake with the backend available. Phone Link or Windows may still ask you to confirm each call.
 
 ## API routes
 

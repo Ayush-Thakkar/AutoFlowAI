@@ -8,10 +8,15 @@ import {
   Clock3,
   Command,
   LayoutDashboard,
+  Mail,
   MoreHorizontal,
+  Moon,
   Plus,
+  Phone,
   Search,
   Sparkles,
+  Sun,
+  Trash2,
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
@@ -20,7 +25,7 @@ const api = axios.create({
   baseURL: import.meta.env.VITE_API_URL || "http://localhost:5000/api",
 });
 
-const emptyForm = { name: "", description: "", status: "Active", triggerAt: "", notificationEmail: "" };
+const emptyForm = { name: "", description: "", status: "Active", triggerAt: "", actions: [] };
 
 function friendlyError(error) {
   return error.response?.data?.message || "Could not reach the backend. Check that the API and MongoDB are running.";
@@ -37,6 +42,12 @@ function App() {
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") || "light");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("autoflow-theme", theme);
+  }, [theme]);
 
   async function loadWorkflows() {
     setLoading(true);
@@ -91,14 +102,46 @@ function App() {
 
   function openEdit(workflow) {
     setEditing(workflow);
+    const existingActions = workflow.actions?.length
+      ? workflow.actions.map(({ type, recipientEmail, recipientPhone, subject, message }) => ({
+        clientKey: crypto.randomUUID(), type, recipientEmail: recipientEmail || "",
+        recipientPhone: recipientPhone || "", subject: subject || "", message: message || "",
+      }))
+      : workflow.notificationEmail ? [{
+        clientKey: crypto.randomUUID(), type: "email", recipientEmail: workflow.notificationEmail,
+        recipientPhone: "", subject: `AutoFlowAI reminder: ${workflow.name}`,
+        message: workflow.description || `Your workflow ${workflow.name} is due.`,
+      }] : [];
     setForm({
       name: workflow.name,
       description: workflow.description || "",
       status: workflow.status || "Active",
       triggerAt: toLocalDateTime(workflow.triggerAt),
-      notificationEmail: workflow.notificationEmail || "",
+      actions: existingActions,
     });
     setModalOpen(true);
+  }
+
+  function addAction(type) {
+    setForm((current) => ({
+      ...current,
+      actions: [...current.actions, {
+        clientKey: crypto.randomUUID(), type,
+        recipientEmail: "", recipientPhone: "", subject: "",
+        message: type === "call" ? `This is a reminder about ${current.name || "your workflow"}.` : "",
+      }],
+    }));
+  }
+
+  function updateAction(clientKey, changes) {
+    setForm((current) => ({
+      ...current,
+      actions: current.actions.map((action) => action.clientKey === clientKey ? { ...action, ...changes } : action),
+    }));
+  }
+
+  function removeAction(clientKey) {
+    setForm((current) => ({ ...current, actions: current.actions.filter((action) => action.clientKey !== clientKey) }));
   }
 
   async function saveWorkflow(event) {
@@ -109,7 +152,12 @@ function App() {
       const workflowInput = {
         ...form,
         triggerAt: form.triggerAt ? new Date(form.triggerAt).toISOString() : null,
-        notificationEmail: form.triggerAt ? form.notificationEmail.trim() : "",
+        notificationEmail: "",
+        actions: form.actions.map((action) => {
+          const actionInput = { ...action };
+          delete actionInput.clientKey;
+          return actionInput;
+        }),
       };
       if (editing) {
         const { data } = await api.put(`/workflows/${editing._id}`, workflowInput);
@@ -169,6 +217,10 @@ function App() {
           <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>Workflows</strong></div>
           <div className="topbar-right">
             <span className={`connection-indicator connection-${apiStatus}`}><span />{apiStatus === "checking" ? "Connecting..." : apiStatus === "offline" ? "API unavailable" : "API connected"}</span>
+            <button className="theme-toggle" onClick={() => setTheme((current) => current === "light" ? "dark" : "light")} aria-label={`Switch to ${theme === "light" ? "dark" : "light"} theme`} title={`Switch to ${theme === "light" ? "dark" : "light"} theme`}>
+              {theme === "light" ? <Moon size={16} /> : <Sun size={16} />}
+              <span>{theme === "light" ? "Dark" : "Light"}</span>
+            </button>
             <span className="top-avatar">A</span>
           </div>
         </header>
@@ -209,11 +261,11 @@ function App() {
                   {visibleWorkflows.map((workflow, index) => (
                     <article className="workflow-row" key={workflow._id}>
                       <div className="workflow-info">
-                        <span className={`workflow-symbol symbol-${index % 4}`}><WorkflowIcon size={18} /></span>
                         <div className="workflow-text">
                           <strong>{workflow.name}</strong>
                           <span>{workflow.description || "No description added"}</span>
-                          {workflow.triggerAt && <small className="reminder-note">Email reminder {workflow.emailSentAt ? "sent" : "scheduled"} for {formatDateTime(workflow.triggerAt)}</small>}
+                          {workflow.triggerAt && <small className="reminder-note">{workflow.actions?.some((action) => action.type === "call") ? "Actions scheduled" : "Email reminder"} for {formatDateTime(workflow.triggerAt)}</small>}
+                          {workflow.actions?.length > 0 && <span className="workflow-action-tags">{workflow.actions.map((action) => <span className="workflow-action-item" key={action._id}><small className={`action-tag action-tag-${action.type}`}>{action.type === "email" ? <Mail size={11} /> : <Phone size={11} />}{action.type === "email" ? "Email" : "Call"}{action.executionStatus && action.executionStatus !== "Pending" ? ` · ${action.type === "call" && action.executionStatus === "Ready" ? "Ready" : action.executionStatus}` : ""}</small></span>)}</span>}
                         </div>
                       </div>
                       <div><span className={`status-pill ${workflow.status === "Active" ? "status-active" : "status-paused"}`}><i />{workflow.status}</span></div>
@@ -246,12 +298,43 @@ function App() {
               <label className="form-label">Workflow name <span>*</span><input autoFocus maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Enter Workflow Name" /></label>
               <label className="form-label">Description <small>OPTIONAL</small><textarea maxLength={500} rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="About the workflow" /></label>
               <label className="form-label">Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Active</option><option>Paused</option></select></label>
-              <div className="reminder-fields">
-                <span className="reminder-heading">Email reminder <small>OPTIONAL</small></span>
-                <p>When the workflow is due and Active, AutoFlowAI sends one reminder email. SMTP must be configured on the backend.</p>
-                <label className="form-label">Send at<input type="datetime-local" value={form.triggerAt} required={Boolean(form.notificationEmail)} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
-                <label className="form-label">Recipient email<input type="email" maxLength={254} value={form.notificationEmail} required={Boolean(form.triggerAt)} onChange={(event) => setForm({ ...form, notificationEmail: event.target.value })} placeholder="ayush@example.com" /></label>
+              <div className="schedule-fields">
+                <span className="reminder-heading">Run schedule</span>
+                <p>Choose when this workflow should run. Any actions below will run at this time.</p>
+                <label className="form-label">Run at<input type="datetime-local" value={form.triggerAt} required={form.actions.length > 0} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
               </div>
+              <section className="actions-builder" aria-label="Workflow actions">
+                <div className="actions-builder-heading"><div><h3>Actions</h3><p>Add the steps this workflow should perform.</p></div><span>{form.actions.length} added</span></div>
+                {form.actions.length > 0 && <div className="action-cards">
+                  {form.actions.map((action) => (
+                    <article className={`action-card action-card-${action.type}`} key={action.clientKey}>
+                      <div className="action-card-heading">
+                        <span className={`action-card-icon action-card-icon-${action.type}`}>{action.type === "email" ? <Mail size={16} /> : <Phone size={16} />}</span>
+                        <div><strong>{action.type === "email" ? "Send an email" : "Make a phone call"}</strong><small>{action.type === "email" ? "Email action" : "Call action"}</small></div>
+                        <button type="button" className="remove-action" onClick={() => removeAction(action.clientKey)} aria-label={`Remove ${action.type} action`} title="Remove action"><Trash2 size={15} /></button>
+                      </div>
+                      {action.type === "email" ? (
+                        <>
+                          <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
+                          <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
+                          <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message" /></label>
+                        </>
+                      ) : (
+                        <>
+                          <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
+                          <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
+                          <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
+                        </>
+                      )}
+                    </article>
+                  ))}
+                </div>}
+                {form.actions.length === 0 && <p className="no-actions-hint">No actions yet. Add an email, a phone call, or both.</p>}
+                <div className="add-action-buttons">
+                  <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add email</button>
+                  <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add call</button>
+                </div>
+              </section>
               <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModalOpen(false)}>Cancel</button><button type="submit" className="primary-button" disabled={saving}>{saving ? "Saving..." : editing ? "Save changes" : <><Plus size={16} />Create workflow</>}</button></div>
             </form>
           </section>

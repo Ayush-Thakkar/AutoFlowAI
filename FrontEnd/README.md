@@ -1,8 +1,8 @@
 # AutoFlow AI frontend
 
-React and Vite dashboard for creating, listing, searching, filtering, editing, and deleting workflows. This version manages workflow records; it does not generate or execute automations.
+React and Vite dashboard for creating, listing, searching, filtering, editing, and deleting workflows. Each workflow can include separate email and phone-call actions, and the selected light or dark theme is saved in the browser.
 
-You can schedule a one-time email reminder for an Active workflow by entering a due time and recipient address. Sending requires SMTP settings in `BackEnd/.env`; see the backend README.
+Schedule a workflow and add email actions, call actions, or both. Email delivery requires SMTP settings. For automatic opening of due calls on Windows, install the optional companion in `../CallCompanion/`. The companion opens the `tel:` handler; Phone Link or the device may still ask for call confirmation, and carrier charges may apply.
 
 ## Setup
 
