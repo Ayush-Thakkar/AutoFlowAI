@@ -27,6 +27,11 @@ const workflowSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    workspace: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Workspace",
+      index: true,
+    },
     name: {
       type: String,
       required: [true, "Workflow name is required."],

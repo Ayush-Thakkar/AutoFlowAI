@@ -1,5 +1,7 @@
 const mongoose = require("mongoose");
 const Workflow = require("../models/Workflow");
+const Workspace = require("../models/Workspace");
+const { ensureDefaultWorkspace } = require("../services/workspaceService");
 
 function isValidId(id) {
   return mongoose.isValidObjectId(id);
@@ -77,7 +79,15 @@ function handleValidationError(error, res, next) {
 
 async function createWorkflow(req, res, next) {
   try {
-    const workflow = await Workflow.create({ ...getWorkflowInput(req.body), owner: req.user._id });
+    let workspace;
+    if (req.body?.workspaceId) {
+      if (!isValidId(req.body.workspaceId)) return res.status(400).json({ message: "Invalid workspace ID." });
+      workspace = await Workspace.findOne({ _id: req.body.workspaceId, owner: req.user._id });
+      if (!workspace) return res.status(403).json({ message: "You can create workflows only in your own workspace." });
+    } else {
+      workspace = await ensureDefaultWorkspace(req.user._id);
+    }
+    const workflow = await Workflow.create({ ...getWorkflowInput(req.body), owner: req.user._id, workspace: workspace._id });
     res.status(201).json(workflow);
   } catch (error) {
     handleValidationError(error, res, next);
@@ -88,9 +98,20 @@ async function getWorkflows(req, res, next) {
   try {
     const allowedPartners = req.user.allowedPartners || [];
     const ownerRoles = new Map(allowedPartners.map((partner) => [String(partner.user), partner.role]));
-    const workflows = await Workflow.find({ owner: { $in: [req.user._id, ...ownerRoles.keys()] } }).sort({ createdAt: -1 });
+    let query = { owner: { $in: [req.user._id, ...ownerRoles.keys()] } };
+    let workspaceRoleById = new Map();
+    if (req.query.workspaceId) {
+      if (!isValidId(req.query.workspaceId)) return res.status(400).json({ message: "Invalid workspace ID." });
+      const workspace = await Workspace.findOne({ _id: req.query.workspaceId, owner: { $in: [req.user._id, ...ownerRoles.keys()] } });
+      if (!workspace) return res.status(404).json({ message: "Workspace not found." });
+      query = { owner: workspace.owner, workspace: workspace._id };
+      workspaceRoleById.set(String(workspace.owner), String(workspace.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workspace.owner)));
+    }
+    const workflows = await Workflow.find(query).sort({ createdAt: -1 });
     for (const workflow of workflows) {
-      workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workflow.owner));
+      workflow._doc.accessRole = workspaceRoleById.size
+        ? workspaceRoleById.get(String(workflow.owner))
+        : String(workflow.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workflow.owner));
     }
     res.json(workflows);
   } catch (error) {
@@ -163,4 +184,23 @@ async function deleteWorkflow(req, res, next) {
   }
 }
 
-module.exports = { createWorkflow, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow };
+async function moveWorkflow(req, res, next) {
+  try {
+    if (!isValidId(req.params.id) || !isValidId(req.body?.workspaceId)) {
+      return res.status(400).json({ message: "A valid workflow and workspace are required." });
+    }
+    const workflow = await Workflow.findOne({ _id: req.params.id, owner: req.user._id });
+    if (!workflow) return res.status(404).json({ message: "Only workflows you own can be moved." });
+    if (String(workflow.workspace) === String(req.body.workspaceId)) {
+      return res.status(400).json({ message: "This workflow is already in that workspace." });
+    }
+    const target = await Workspace.findOne({ _id: req.body.workspaceId, owner: req.user._id });
+    if (!target) return res.status(404).json({ message: "Target workspace not found." });
+    workflow.workspace = target._id;
+    await workflow.save();
+    workflow._doc.accessRole = "owner";
+    res.json(workflow);
+  } catch (error) { handleValidationError(error, res, next); }
+}
+
+module.exports = { createWorkflow, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow };

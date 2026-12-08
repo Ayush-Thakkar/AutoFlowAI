@@ -5,14 +5,18 @@ An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD,
 ## MVC structure
 
 - `models/Workflow.js` defines the MongoDB workflow record.
+- `models/Workspace.js` groups a user's workflows into separate spaces.
 - `models/User.js` stores account details, password hashes, notification preferences, and allowed collaborators.
 - `models/PartnerInvite.js` stores hashed, expiring collaborator invitation tokens.
 - `controllers/workflowController.js` handles request validation and CRUD operations.
+- `controllers/workspaceController.js` lists, creates, renames, deletes, and resolves workspaces.
 - `controllers/authController.js` handles signup, login, logout, and current-user requests.
 - `controllers/settingsController.js` handles profile/password changes, notification preferences, and collaborator access.
 - `routes/workflowRoutes.js` maps API paths to controller functions.
+- `routes/workspaceRoutes.js` maps authenticated workspace API paths.
 - `middleware/requireAuth.js` verifies the signed-in user before protected operations.
 - `services/emailService.js` sends reminder emails through SMTP.
+- `services/workspaceService.js` creates the default workspace and assigns older workflows to it.
 - `jobs/workflowReminderJob.js` checks for due actions, sends email actions, and marks call actions ready for the Windows companion.
 - `server.js` connects to MongoDB, mounts routes, and starts the reminder job.
 
@@ -62,8 +66,14 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 | `PATCH` | `/api/auth/partners/:partnerId?ownerId=...` | Change a partner's role |
 | `DELETE` | `/api/auth/partners/:partnerId?ownerId=...` | Remove partner access |
 | `DELETE` | `/api/auth/partners/invites/:inviteId?ownerId=...` | Cancel a pending invitation |
-| `POST` | `/api/workflows` | Create a workflow |
-| `GET` | `/api/workflows` | List workflows |
+| `GET` | `/api/workspaces` | List owned and shared workspaces |
+| `POST` | `/api/workspaces` | Create a workspace (maximum two per account) |
+| `PATCH` | `/api/workspaces/:id` | Rename an owned workspace |
+| `DELETE` | `/api/workspaces/:id` | Delete an owned workspace; when it contains workflows, include `moveToWorkspaceId` in the JSON body to move them safely |
+| `GET` | `/api/workspaces/:id` | Get an accessible workspace |
+| `POST` | `/api/workflows` | Create a workflow in the `workspaceId` included in its body |
+| `GET` | `/api/workflows?workspaceId=...` | List workflows in one accessible workspace; omit the parameter to list all accessible workflows (used by the companion) |
+| `PATCH` | `/api/workflows/:id/workspace` | Move an owned workflow to another owned workspace using `{ "workspaceId": "..." }` |
 | `GET` | `/api/workflows/:id` | Get one workflow |
 | `PUT` | `/api/workflows/:id` | Update a workflow |
 | `DELETE` | `/api/workflows/:id` | Delete a workflow |

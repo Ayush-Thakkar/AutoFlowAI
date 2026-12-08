@@ -49,6 +49,24 @@ function App() {
   const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", confirmPassword: "" });
   const [authSaving, setAuthSaving] = useState(false);
   const [workflows, setWorkflows] = useState([]);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [activeWorkspace, setActiveWorkspace] = useState(null);
+  const [ownedWorkspaceCount, setOwnedWorkspaceCount] = useState(0);
+  const [maxWorkspaces, setMaxWorkspaces] = useState(2);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false);
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [workspaceSaving, setWorkspaceSaving] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [workspaceMessage, setWorkspaceMessage] = useState("");
+  const [workspaceManagerOpen, setWorkspaceManagerOpen] = useState(false);
+  const [workspaceNames, setWorkspaceNames] = useState({});
+  const [workspacePendingDelete, setWorkspacePendingDelete] = useState(null);
+  const [workspaceDeleteTarget, setWorkspaceDeleteTarget] = useState("");
+  const [workflowPendingDelete, setWorkflowPendingDelete] = useState(null);
+  const [workflowToMove, setWorkflowToMove] = useState(null);
+  const [moveTargetId, setMoveTargetId] = useState("");
+  const [workspaceActionSaving, setWorkspaceActionSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [apiStatus, setApiStatus] = useState("checking");
   const [error, setError] = useState("");
@@ -92,11 +110,16 @@ function App() {
     return () => window.clearInterval(timer);
   }, [user]);
 
-  async function loadWorkflows() {
+  async function loadWorkflows(workspaceId = activeWorkspace?.id) {
+    if (!workspaceId) {
+      setWorkflows([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
-      const { data } = await api.get("/workflows");
+      const { data } = await api.get("/workflows", { params: { workspaceId } });
       setWorkflows(data);
       setApiStatus("ready");
     } catch (requestError) {
@@ -112,6 +135,126 @@ function App() {
     }
   }
 
+  async function loadWorkspaces(preferredId = localStorage.getItem("autoflow-workspace")) {
+    setError("");
+    try {
+      const { data } = await api.get("/workspaces");
+      const available = data.workspaces || [];
+      setWorkspaces(available);
+      setOwnedWorkspaceCount(data.ownedCount || 0);
+      setMaxWorkspaces(data.maxWorkspaces || 2);
+      const selected = available.find((workspace) => workspace.id === preferredId)
+        || available.find((workspace) => workspace.isOwner)
+        || available[0]
+        || null;
+      setActiveWorkspace(selected);
+      if (selected) {
+        localStorage.setItem("autoflow-workspace", selected.id);
+        await loadWorkflows(selected.id);
+      } else {
+        localStorage.removeItem("autoflow-workspace");
+        setWorkflows([]);
+      }
+      return selected;
+    } catch (requestError) {
+      setError(friendlyError(requestError));
+      setApiStatus("offline");
+      return null;
+    }
+  }
+
+  async function selectWorkspace(workspace) {
+    setWorkspaceMenuOpen(false);
+    setActiveWorkspace(workspace);
+    localStorage.setItem("autoflow-workspace", workspace.id);
+    setActivePage("workflows");
+    setEditing(null);
+    setSearch("");
+    setStatusFilter("all");
+    await loadWorkflows(workspace.id);
+  }
+
+  async function createWorkspace(event) {
+    event.preventDefault();
+    setWorkspaceSaving(true);
+    setWorkspaceError("");
+    try {
+      const { data } = await api.post("/workspaces", { name: workspaceName });
+      setWorkspaceDialogOpen(false);
+      setWorkspaceName("");
+      setWorkspaceMenuOpen(false);
+      await loadWorkspaces(data.workspace.id);
+    } catch (requestError) {
+      setWorkspaceError(friendlyError(requestError));
+    } finally { setWorkspaceSaving(false); }
+  }
+
+  function openWorkspaceManager() {
+    setWorkspaceError("");
+    setWorkspaceMessage("");
+    setWorkspaceNames(Object.fromEntries(workspaces.filter((workspace) => workspace.isOwner).map((workspace) => [workspace.id, workspace.name])));
+    setWorkspaceMenuOpen(false);
+    setWorkspaceManagerOpen(true);
+  }
+
+  async function renameWorkspace(workspace) {
+    const name = (workspaceNames[workspace.id] || "").trim();
+    if (!name || name === workspace.name) return;
+    setWorkspaceActionSaving(true);
+    setWorkspaceError("");
+    setWorkspaceMessage("");
+    try {
+      await api.patch(`/workspaces/${workspace.id}`, { name });
+      setWorkspaceNames((current) => ({ ...current, [workspace.id]: name }));
+      setWorkspaceMessage(`Renamed workspace to “${name}”.`);
+      await loadWorkspaces(activeWorkspace?.id);
+    } catch (requestError) { setWorkspaceError(friendlyError(requestError)); }
+    finally { setWorkspaceActionSaving(false); }
+  }
+
+  function requestWorkspaceDelete(workspace) {
+    const target = workspaces.find((item) => item.isOwner && item.id !== workspace.id);
+    setWorkspaceDeleteTarget(target?.id || "");
+    setWorkspacePendingDelete(workspace);
+    setWorkspaceError("");
+  }
+
+  async function confirmWorkspaceDelete() {
+    if (!workspacePendingDelete) return;
+    setWorkspaceActionSaving(true);
+    setWorkspaceError("");
+    try {
+      const deletedId = workspacePendingDelete.id;
+      const destinationId = workspaceDeleteTarget;
+      const { data } = await api.delete(`/workspaces/${deletedId}`, { data: { moveToWorkspaceId: destinationId } });
+      setWorkspaceMessage(data.message);
+      setWorkspacePendingDelete(null);
+      setWorkspaceNames((current) => { const next = { ...current }; delete next[deletedId]; return next; });
+      await loadWorkspaces(activeWorkspace?.id === deletedId ? destinationId : activeWorkspace?.id);
+    } catch (requestError) { setWorkspaceError(friendlyError(requestError)); }
+    finally { setWorkspaceActionSaving(false); }
+  }
+
+  function openMoveWorkflow(workflow) {
+    const destinations = workspaces.filter((workspace) => workspace.isOwner && workspace.id !== activeWorkspace?.id);
+    if (!destinations.length) return;
+    setError("");
+    setWorkflowToMove(workflow);
+    setMoveTargetId(destinations[0].id);
+  }
+
+  async function moveWorkflow() {
+    if (!workflowToMove || !moveTargetId) return;
+    setWorkspaceActionSaving(true);
+    setError("");
+    try {
+      await api.patch(`/workflows/${workflowToMove._id}/workspace`, { workspaceId: moveTargetId });
+      setWorkflows((items) => items.filter((item) => item._id !== workflowToMove._id));
+      setWorkflowToMove(null);
+    } catch (requestError) { setError(friendlyError(requestError)); }
+    finally { setWorkspaceActionSaving(false); }
+  }
+
   useEffect(() => {
     let cancelled = false;
     api.get("/auth/me")
@@ -119,21 +262,7 @@ function App() {
         if (!cancelled) {
           setUser(session.user);
           setAuthMode("login");
-          try {
-            const { data } = await api.get("/workflows");
-            if (!cancelled) setWorkflows(data);
-            if (!cancelled) setApiStatus("ready");
-          } catch (requestError) {
-            if (!cancelled) {
-              if (requestError.response?.status === 401) {
-                setUser(null);
-                setAuthMode("login");
-                setWorkflows([]);
-              }
-              setError(friendlyError(requestError));
-              setApiStatus("offline");
-            }
-          }
+          await loadWorkspaces();
           if (!cancelled) await loadIncomingInvitations();
         }
       })
@@ -177,7 +306,7 @@ function App() {
       setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
       setAuthMode("login");
       setApiStatus("ready");
-      await loadWorkflows();
+      await loadWorkspaces();
       await loadIncomingInvitations();
     } catch (requestError) {
       if (requestError.response?.status === 401) {
@@ -199,6 +328,9 @@ function App() {
     } finally {
       setUser(null);
       setWorkflows([]);
+      setWorkspaces([]);
+      setActiveWorkspace(null);
+      localStorage.removeItem("autoflow-workspace");
       setIncomingInvitations([]);
       setForm(emptyForm);
       setEditing(null);
@@ -259,7 +391,7 @@ function App() {
       const { data } = await api.post(`/auth/invitations/${invitation.id}/${response}`);
       setSettingsMessage(data.message);
       await loadIncomingInvitations();
-      if (response === "accept") await loadWorkflows();
+      if (response === "accept") await loadWorkspaces(activeWorkspace?.id);
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
@@ -341,6 +473,10 @@ function App() {
   }, [workflows, search, statusFilter]);
 
   function openCreate() {
+    if (!activeWorkspace?.isOwner) {
+      setError("You can create workflows in your own workspaces. Shared workspaces are read-only here.");
+      return;
+    }
     setEditing(null);
     setForm(emptyForm);
     setError("");
@@ -399,6 +535,7 @@ function App() {
     try {
       const workflowInput = {
         ...form,
+        workspaceId: activeWorkspace.id,
         triggerAt: form.triggerAt ? new Date(form.triggerAt).toISOString() : null,
         notificationEmail: "",
         actions: form.actions.map((action) => {
@@ -427,12 +564,13 @@ function App() {
     }
   }
 
-  async function deleteWorkflow(workflow) {
-    if (!window.confirm(`Delete “${workflow.name}”? This cannot be undone.`)) return;
+  async function deleteWorkflow() {
+    if (!workflowPendingDelete) return;
     setError("");
     try {
-      await api.delete(`/workflows/${workflow._id}`);
-      setWorkflows((items) => items.filter((item) => item._id !== workflow._id));
+      await api.delete(`/workflows/${workflowPendingDelete._id}`);
+      setWorkflows((items) => items.filter((item) => item._id !== workflowPendingDelete._id));
+      setWorkflowPendingDelete(null);
     } catch (requestError) {
       if (requestError.response?.status === 401) {
         setUser(null);
@@ -482,10 +620,24 @@ function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <a className="brand" href="#top" aria-label="AutoFlowAI home"><img src={logo} alt="" />AutoFlowAI</a>
+        <div className="workspace-picker">
+          <button className="workspace-picker-trigger" aria-expanded={workspaceMenuOpen} onClick={() => setWorkspaceMenuOpen((open) => !open)}>
+            <span className="workspace-picker-icon"><WorkflowIcon size={16} /></span>
+            <span className="workspace-picker-copy"><strong>{activeWorkspace?.name || "Workspace"}</strong><small>{activeWorkspace?.isOwner ? "Your workspace" : activeWorkspace ? `Shared by ${activeWorkspace.ownerName}` : "Choose a workspace"}</small></span>
+            <ChevronDown size={15} />
+          </button>
+          {workspaceMenuOpen && <div className="workspace-menu" role="menu" aria-label="Choose workspace">
+            <div className="workspace-menu-label">YOUR WORKSPACES</div>
+            {workspaces.map((workspace) => <button key={workspace.id} className={`workspace-menu-item ${workspace.id === activeWorkspace?.id ? "selected" : ""}`} role="menuitem" onClick={() => selectWorkspace(workspace)}><span><strong>{workspace.name}</strong><small>{workspace.isOwner ? "Personal workspace" : `${workspace.ownerName} · ${workspace.accessRole}`}</small></span>{workspace.id === activeWorkspace?.id && <span className="workspace-selected-mark">✓</span>}</button>)}
+            <div className="workspace-menu-limit">{ownedWorkspaceCount} of {maxWorkspaces} workspaces used</div>
+            <button className="workspace-create-link" disabled={ownedWorkspaceCount >= maxWorkspaces} onClick={() => { setWorkspaceName(""); setWorkspaceError(""); setWorkspaceMenuOpen(false); setWorkspaceDialogOpen(true); }}><Plus size={15} />{ownedWorkspaceCount >= maxWorkspaces ? "Workspace limit reached" : "Create workspace"}</button>
+            <button className="workspace-create-link" onClick={openWorkspaceManager}><Settings size={14} />Manage workspaces</button>
+          </div>}
+        </div>
         <div className="nav-label">WORKSPACE</div>
         <nav className="main-nav" aria-label="Main navigation">
           <button className={`nav-item ${activePage === "workflows" ? "active" : ""}`} onClick={() => setActivePage("workflows")}><WorkflowIcon size={17} /> Workflows <span className="nav-count">{workflows.length}</span></button>
-          <button className={`nav-item ${activePage === "create" ? "active" : ""}`} onClick={openCreate}><Plus size={17} /> Create Workflow</button>
+          {activeWorkspace?.isOwner && <button className={`nav-item ${activePage === "create" ? "active" : ""}`} onClick={openCreate}><Plus size={17} /> Create Workflow</button>}
         </nav>
         <div className="sidebar-bottom">
           {profileMenuOpen && <div className="profile-menu-backdrop" onMouseDown={() => setProfileMenuOpen(false)} />}
@@ -524,7 +676,7 @@ function App() {
               <h1>Workflows</h1>
               <p className="page-subtitle">Build and manage the routines that keep work moving.</p>
             </div>
-            <button className="primary-button" onClick={openCreate}><Plus size={17} />Create workflow</button>
+            {activeWorkspace?.isOwner && <button className="primary-button" onClick={openCreate}><Plus size={17} />Create workflow</button>}
           </section>
 
           <section className="stats-grid" aria-label="Workflow summary">
@@ -560,16 +712,16 @@ function App() {
                       </div>
                       <div><span className={`status-pill ${workflow.status === "Active" ? "status-active" : "status-paused"}`}><i />{workflow.status}</span></div>
                       <div className="updated-cell">{formatDate(workflow.updatedAt)}</div>
-                      <div className="row-actions">{workflow.accessRole !== "member" ? <><button onClick={() => openEdit(workflow)} className="row-action">Edit</button><button onClick={() => deleteWorkflow(workflow)} className="row-action delete-action">Delete</button></> : <span className="shared-view-label">Shared with you</span>}</div>
+                      <div className="row-actions">{workflow.accessRole !== "member" ? <><button onClick={() => openEdit(workflow)} className="row-action">Edit</button>{workflow.accessRole === "owner" && ownedWorkspaceCount > 1 && <button onClick={() => openMoveWorkflow(workflow)} className="row-action">Move</button>}<button onClick={() => { setError(""); setWorkflowPendingDelete(workflow); }} className="row-action delete-action">Delete</button></> : <span className="shared-view-label">Shared with you</span>}</div>
                     </article>
                   ))}
                 </div>
               ) : (
                 <div className="empty-state">
                   <div className="empty-icon"><Sparkles size={22} /></div>
-                  <strong>{workflows.length ? "No matching workflows" : "Your first workflow starts here"}</strong>
-                  <p>{workflows.length ? "Try another search or status filter." : "Create a workflow to keep a routine or process organized."}</p>
-                  {!workflows.length && <button className="primary-button small-button" onClick={openCreate}><Plus size={16} />Create first workflow</button>}
+                  <strong>{workflows.length ? "No matching workflows" : activeWorkspace?.isOwner ? "Your first workflow starts here" : "No workflows in this workspace"}</strong>
+                  <p>{workflows.length ? "Try another search or status filter." : activeWorkspace?.isOwner ? "Create a workflow to keep a routine or process organized." : "There are no shared workflows here yet."}</p>
+                  {!workflows.length && activeWorkspace?.isOwner && <button className="primary-button small-button" onClick={openCreate}><Plus size={16} />Create first workflow</button>}
                 </div>
               )}
             </div>
@@ -626,6 +778,16 @@ function App() {
           </section>}
         </div>
       </main>
+
+      {workspaceDialogOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceSaving) setWorkspaceDialogOpen(false); }}><section className="modal workspace-create-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-create-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-create-title">Create a workspace</h2><p className="modal-description">Workspaces keep different groups of workflows separate.</p></div><button className="icon-button" onClick={() => setWorkspaceDialogOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<form onSubmit={createWorkspace}><label className="form-label">Workspace name<input autoFocus required maxLength={60} value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="For example, Personal" /></label><p className="workspace-limit-note">You can create up to {maxWorkspaces} workspaces on your account. {ownedWorkspaceCount} currently in use.</p><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setWorkspaceDialogOpen(false)}>Cancel</button><button className="primary-button" disabled={workspaceSaving || ownedWorkspaceCount >= maxWorkspaces}>{workspaceSaving ? "Creating…" : "Create workspace"}</button></div></form></section></div>}
+
+      {workspaceManagerOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceActionSaving) setWorkspaceManagerOpen(false); }}><section className="modal workspace-manager-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-manager-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-manager-title">Manage workspaces</h2><p className="modal-description">Rename a workspace or remove one you no longer need.</p></div><button className="icon-button" onClick={() => setWorkspaceManagerOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceMessage && <div className="workspace-success" role="status">{workspaceMessage}</div>}{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<div className="workspace-manage-list">{workspaces.filter((workspace) => workspace.isOwner).map((workspace) => <div className="workspace-manage-row" key={workspace.id}><div className="workspace-manage-input"><label className="form-label">Workspace name<input maxLength={60} value={workspaceNames[workspace.id] ?? workspace.name} onChange={(event) => setWorkspaceNames((names) => ({ ...names, [workspace.id]: event.target.value }))} /></label><small>{workspace.workflowCount} workflow{workspace.workflowCount === 1 ? "" : "s"}{workspace.id === activeWorkspace?.id ? " · Current workspace" : ""}</small></div><button className="secondary-button" disabled={workspaceActionSaving || !(workspaceNames[workspace.id] || "").trim() || (workspaceNames[workspace.id] || "").trim() === workspace.name} onClick={() => renameWorkspace(workspace)}>Save name</button><button className="row-action delete-action" disabled={workspaceActionSaving || ownedWorkspaceCount <= 1} onClick={() => requestWorkspaceDelete(workspace)}>Delete</button></div>)}</div><p className="workspace-limit-note">You can have up to {maxWorkspaces} workspaces. Deleting a workspace moves its workflows into another workspace first.</p><div className="modal-actions"><button className="secondary-button" onClick={() => setWorkspaceManagerOpen(false)}>Close</button><button className="primary-button" onClick={() => { setWorkspaceManagerOpen(false); setWorkspaceName(""); setWorkspaceError(""); setWorkspaceDialogOpen(true); }} disabled={ownedWorkspaceCount >= maxWorkspaces}><Plus size={15} />Create workspace</button></div></section></div>}
+
+      {workspacePendingDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title"><div className="modal-heading"><div><span className="modal-kicker">DELETE WORKSPACE</span><h2 id="workspace-delete-title">Delete “{workspacePendingDelete.name}”?</h2><p className="modal-description">The workspace will be removed. Its workflows will stay in your account.</p></div><button className="icon-button" onClick={() => setWorkspacePendingDelete(null)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}{workspacePendingDelete.workflowCount > 0 && <label className="form-label">Move {workspacePendingDelete.workflowCount} workflow{workspacePendingDelete.workflowCount === 1 ? "" : "s"} to<select value={workspaceDeleteTarget} onChange={(event) => setWorkspaceDeleteTarget(event.target.value)}>{workspaces.filter((workspace) => workspace.isOwner && workspace.id !== workspacePendingDelete.id).map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>}<div className="modal-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => { setWorkspacePendingDelete(null); setWorkspaceError(""); }}>Cancel</button><button className="primary-button danger-button" disabled={workspaceActionSaving || (workspacePendingDelete.workflowCount > 0 && !workspaceDeleteTarget)} onClick={confirmWorkspaceDelete}>{workspaceActionSaving ? "Deleting…" : "Delete workspace"}</button></div></section></div>}
+
+      {workflowToMove && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workflow-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workflow-move-title"><div className="modal-heading"><div><span className="modal-kicker">MOVE WORKFLOW</span><h2 id="workflow-move-title">Move “{workflowToMove.name}”?</h2><p className="modal-description">It will no longer appear in {activeWorkspace?.name}.</p></div><button className="icon-button" onClick={() => setWorkflowToMove(null)} aria-label="Close"><X size={18} /></button></div>{error && <div className="settings-error" role="alert">{error}</div>}<label className="form-label">Move to<select value={moveTargetId} onChange={(event) => setMoveTargetId(event.target.value)}>{workspaces.filter((workspace) => workspace.isOwner && workspace.id !== activeWorkspace?.id).map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label><div className="modal-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkflowToMove(null)}>Cancel</button><button className="primary-button" disabled={workspaceActionSaving || !moveTargetId} onClick={moveWorkflow}>{workspaceActionSaving ? "Moving…" : "Move workflow"}</button></div></section></div>}
+
+      {workflowPendingDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workflow-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workflow-delete-title"><div className="modal-heading"><div><span className="modal-kicker">DELETE WORKFLOW</span><h2 id="workflow-delete-title">Delete “{workflowPendingDelete.name}”?</h2><p className="modal-description">This workflow and its scheduled actions will be permanently removed.</p></div><button className="icon-button" onClick={() => setWorkflowPendingDelete(null)} aria-label="Close"><X size={18} /></button></div>{error && <div className="settings-error" role="alert">{error}</div>}<div className="modal-actions"><button className="secondary-button" onClick={() => setWorkflowPendingDelete(null)}>Cancel</button><button className="primary-button danger-button" onClick={deleteWorkflow}>Delete workflow</button></div></section></div>}
 
       {accountDialog === "settings" && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setAccountDialog(""); }}>
         <section className="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
