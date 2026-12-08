@@ -58,46 +58,42 @@ try {
   while ($true) {
     try {
       try {
-        $workflows = Invoke-RestMethod -Uri "$apiBaseUrl/workflows" -Method Get -WebSession $script:apiSession -TimeoutSec 10
+        $readyCalls = Invoke-RestMethod -Uri "$apiBaseUrl/workflows/calls/ready" -Method Get -WebSession $script:apiSession -TimeoutSec 10
       } catch {
         if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 401) {
           Connect-AutoFlow
-          $workflows = Invoke-RestMethod -Uri "$apiBaseUrl/workflows" -Method Get -WebSession $script:apiSession -TimeoutSec 10
+          $readyCalls = Invoke-RestMethod -Uri "$apiBaseUrl/workflows/calls/ready" -Method Get -WebSession $script:apiSession -TimeoutSec 10
         } else {
           throw
         }
       }
-      $nowUtc = [DateTime]::UtcNow
       $launchedThisPoll = 0
 
-      foreach ($workflow in $workflows) {
-        if ($workflow.status -ne "Active" -or -not $workflow.triggerAt) { continue }
-        $triggerUtc = [DateTimeOffset]::Parse([string]$workflow.triggerAt).UtcDateTime
-        if ($triggerUtc -gt $nowUtc) { continue }
+      foreach ($call in $readyCalls) {
+        $phone = [string]$call.recipientPhone
+        if ($phone -notmatch '^\+[1-9]\d{7,14}$') {
+          Write-Log "Skipped a due call with an invalid international phone number."
+          continue
+        }
 
-        foreach ($action in $workflow.actions) {
-          if ($action.type -ne "call" -or $action.executionStatus -ne "Ready") { continue }
-          $phone = [string]$action.recipientPhone
-          if ($phone -notmatch '^\+[1-9]\d{7,14}$') {
-            Write-Log "Skipped a due call with an invalid international phone number."
-            continue
+        $callKey = [string]$call.id
+        if ($openedCalls.Contains($callKey)) {
+          try { Invoke-RestMethod -Uri "$apiBaseUrl/workflows/calls/$callKey/opened" -Method Post -WebSession $script:apiSession -TimeoutSec 10 | Out-Null } catch { }
+          continue
+        }
+
+        try {
+          if ($launchedThisPoll -gt 0) {
+            Start-Sleep -Seconds $launchSpacingSeconds
           }
-
-          $callKey = "{0}|{1}|{2}|{3}" -f $workflow._id, $action._id, $workflow.triggerAt, $phone
-          if ($openedCalls.Contains($callKey)) { continue }
-
-          try {
-            if ($launchedThisPoll -gt 0) {
-              Start-Sleep -Seconds $launchSpacingSeconds
-            }
-            Start-Process -FilePath "tel:$phone" -ErrorAction Stop
-            [void]$openedCalls.Add($callKey)
-            $launchedThisPoll++
-            ConvertTo-Json -InputObject @($openedCalls) -Depth 3 | Set-Content -LiteralPath $stateFile -Encoding UTF8
-            Write-Log "Opened the Windows tel: handler for a due call in workflow '$($workflow.name)'."
-          } catch {
-            Write-Log "Windows could not open the tel: handler: $($_.Exception.Message)"
-          }
+          Start-Process -FilePath "tel:$phone" -ErrorAction Stop
+          [void]$openedCalls.Add($callKey)
+          $launchedThisPoll++
+          ConvertTo-Json -InputObject @($openedCalls) -Depth 3 | Set-Content -LiteralPath $stateFile -Encoding UTF8
+          Invoke-RestMethod -Uri "$apiBaseUrl/workflows/calls/$callKey/opened" -Method Post -WebSession $script:apiSession -TimeoutSec 10 | Out-Null
+          Write-Log "Opened the Windows tel: handler for workflow '$($call.workflowName)'."
+        } catch {
+          Write-Log "Windows could not open or acknowledge the tel: handler: $($_.Exception.Message)"
         }
       }
     } catch {

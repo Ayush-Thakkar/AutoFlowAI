@@ -100,4 +100,20 @@ async function getWorkspace(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { listWorkspaces, createWorkspace, getWorkspace, renameWorkspace, deleteWorkspace };
+async function setWorkspaceWorkflowStatus(req, res, next) {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: "Invalid workspace ID." });
+    const status = req.body?.status;
+    if (!["Active", "Paused"].includes(status)) return res.status(400).json({ message: "Choose Active or Paused." });
+    const workspace = await Workspace.findById(req.params.id);
+    if (!workspace) return res.status(404).json({ message: "Workspace not found." });
+    const ownerId = String(workspace.owner);
+    const isOwner = ownerId === String(req.user._id);
+    const isAdmin = (req.user.allowedPartners || []).some((partner) => String(partner.user) === ownerId && partner.role === "admin");
+    if (!isOwner && !isAdmin) return res.status(403).json({ message: "Only workspace owners and admins can manage workflows." });
+    const result = await Workflow.updateMany({ workspace: workspace._id, owner: workspace.owner }, { $set: { status } });
+    res.json({ status, modifiedCount: result.modifiedCount, message: `All workflows are now ${status.toLowerCase()}.` });
+  } catch (error) { next(error); }
+}
+
+module.exports = { listWorkspaces, createWorkspace, getWorkspace, renameWorkspace, deleteWorkspace, setWorkspaceWorkflowStatus };

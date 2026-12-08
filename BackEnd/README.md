@@ -5,6 +5,7 @@ An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD,
 ## MVC structure
 
 - `models/Workflow.js` defines the MongoDB workflow record.
+- `models/ExecutionHistory.js` stores outcomes for scheduled email and phone actions.
 - `models/Workspace.js` groups a user's workflows into separate spaces.
 - `models/User.js` stores account details, password hashes, notification preferences, and allowed collaborators.
 - `models/PartnerInvite.js` stores hashed, expiring collaborator invitation tokens.
@@ -17,7 +18,7 @@ An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD,
 - `middleware/requireAuth.js` verifies the signed-in user before protected operations.
 - `services/emailService.js` sends reminder emails through SMTP.
 - `services/workspaceService.js` creates the default workspace and assigns older workflows to it.
-- `jobs/workflowReminderJob.js` checks for due actions, sends email actions, and marks call actions ready for the Windows companion.
+- `jobs/workflowReminderJob.js` checks due actions, records their results, and advances recurring schedules.
 - `server.js` connects to MongoDB, mounts routes, and starts the reminder job.
 
 ## Requirements and setup
@@ -34,7 +35,7 @@ You need Node.js and MongoDB (local or Atlas). SMTP settings are optional and ar
 
 Passwords are stored as salted scrypt hashes, never as plain text. Login uses a signed, HTTP-only cookie that expires after seven days. Workflow endpoints require that cookie. Owners see their own workflows; invited members can view shared workflows, while admins can edit/delete them and manage partner access. The frontend sends cookies over the configured CORS origin. For a production frontend/API hosted on separate sites, use HTTPS, set `NODE_ENV=production`, and set `COOKIE_SAME_SITE=none`; for local development, keep `COOKIE_SAME_SITE=lax`.
 
-The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to change the interval (minimum 5 seconds). The process must remain running for scheduled actions to be processed. At the scheduled time, email actions are sent and call actions are marked `Ready`. The optional Windows companion polls this API and opens the PC's default `tel:` handler for each ready call. The server does not initiate or pay for calls. Editing the schedule or action settings makes it eligible to run again.
+The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to change the interval (minimum 5 seconds). The process must remain running for scheduled actions to be processed. At the scheduled time, email actions are sent and call actions are queued for the Windows companion. The companion acknowledges a call after handing it to the PC's default `tel:` handler. The server does not initiate or pay for calls. Recurring schedules support daily, weekly, and monthly runs in the workflow's saved timezone.
 
 ## Workflow fields
 
@@ -43,6 +44,8 @@ The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to c
 - `status`: `Active` or `Paused`, defaults to `Active`.
 - `triggerAt`: date/time when workflow actions should run.
 - `actions`: an array of independent `email` or `call` actions. Email actions have a recipient, subject, and message. Call actions have an international-format phone number. They become ready at the scheduled time and are opened by the local Windows companion through a `tel:` link.
+- `recurrence`: `once` (default), `daily`, `weekly`, or `monthly`.
+- `timeZone`: IANA timezone used to keep recurring runs at the same local clock time (the frontend uses the browser timezone).
 - `notificationEmail` and `emailSentAt`: retained for compatibility with older workflow records.
 
 Only Active workflows run scheduled actions. Paused workflows wait until activated. Email and call actions can be added independently to the same workflow. The companion must be installed and running on the PC that should open the call app. The user may still need to confirm the call, and their carrier plan may charge for it.
@@ -70,10 +73,15 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 | `POST` | `/api/workspaces` | Create a workspace (maximum two per account) |
 | `PATCH` | `/api/workspaces/:id` | Rename an owned workspace |
 | `DELETE` | `/api/workspaces/:id` | Delete an owned workspace; when it contains workflows, include `moveToWorkspaceId` in the JSON body to move them safely |
+| `PATCH` | `/api/workspaces/:id/workflows/status` | Set every workflow in a workspace to `Active` or `Paused` |
 | `GET` | `/api/workspaces/:id` | Get an accessible workspace |
 | `POST` | `/api/workflows` | Create a workflow in the `workspaceId` included in its body |
-| `GET` | `/api/workflows?workspaceId=...` | List workflows in one accessible workspace; omit the parameter to list all accessible workflows (used by the companion) |
+| `GET` | `/api/workflows?workspaceId=...` | List workflows in one accessible workspace; omit the parameter to list all accessible workflows |
+| `GET` | `/api/workflows/:id/history` | List the 100 latest action outcomes for an accessible workflow |
+| `POST` | `/api/workflows/:id/duplicate` | Copy a workflow into an owned workspace as a paused, unscheduled draft |
 | `PATCH` | `/api/workflows/:id/workspace` | Move an owned workflow to another owned workspace using `{ "workspaceId": "..." }` |
+| `GET` | `/api/workflows/calls/ready` | List queued phone actions for the companion |
+| `POST` | `/api/workflows/calls/:runId/opened` | Acknowledge that the companion handed a queued call to Windows |
 | `GET` | `/api/workflows/:id` | Get one workflow |
 | `PUT` | `/api/workflows/:id` | Update a workflow |
 | `DELETE` | `/api/workflows/:id` | Delete a workflow |

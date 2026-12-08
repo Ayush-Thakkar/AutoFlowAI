@@ -6,8 +6,12 @@ const router = express.Router();
 
 router.use(requireAuth);
 
+router.get("/calls/ready", workflowController.getReadyCalls);
+router.post("/calls/:runId/opened", workflowController.markCallOpened);
 router.post("/", workflowController.createWorkflow);
 router.get("/", workflowController.getWorkflows);
+router.get("/:id/history", workflowController.getWorkflowHistory);
+router.post("/:id/duplicate", workflowController.duplicateWorkflow);
 router.get("/:id", workflowController.getWorkflow);
 router.patch("/:id/workspace", workflowController.moveWorkflow);
 router.put("/:id", workflowController.updateWorkflow);

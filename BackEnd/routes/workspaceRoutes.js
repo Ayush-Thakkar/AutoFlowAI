@@ -8,6 +8,7 @@ router.get("/", workspaceController.listWorkspaces);
 router.post("/", workspaceController.createWorkspace);
 router.patch("/:id", workspaceController.renameWorkspace);
 router.delete("/:id", workspaceController.deleteWorkspace);
+router.patch("/:id/workflows/status", workspaceController.setWorkspaceWorkflowStatus);
 router.get("/:id", workspaceController.getWorkspace);
 
 module.exports = router;

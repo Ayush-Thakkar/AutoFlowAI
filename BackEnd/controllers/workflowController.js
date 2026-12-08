@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 const Workflow = require("../models/Workflow");
 const Workspace = require("../models/Workspace");
 const { ensureDefaultWorkspace } = require("../services/workspaceService");
+const ExecutionHistory = require("../models/ExecutionHistory");
 
 function isValidId(id) {
   return mongoose.isValidObjectId(id);
@@ -9,13 +10,29 @@ function isValidId(id) {
 
 function getWorkflowInput(body) {
   const triggerAt = body.triggerAt || null;
+  const recurrence = body.recurrence || "once";
+  const timeZone = body.timeZone || "UTC";
   const legacyEmail = (body.notificationEmail || "").trim();
 
+  if (!["once", "daily", "weekly", "monthly"].includes(recurrence)) {
+    const error = new Error("Choose a valid repeat schedule.");
+    error.status = 400;
+    throw error;
+  }
+  try { new Intl.DateTimeFormat("en-US", { timeZone }).format(new Date()); }
+  catch {
+    const error = new Error("Choose a valid timezone for this schedule.");
+    error.status = 400;
+    throw error;
+  }
   if (triggerAt && Number.isNaN(new Date(triggerAt).getTime())) {
     const error = new Error("Reminder time must be a valid date and time.");
     error.status = 400;
     throw error;
   }
+  const recurrenceDayOfMonth = recurrence === "monthly" && triggerAt
+    ? Number(new Intl.DateTimeFormat("en-US", { timeZone, day: "2-digit" }).format(new Date(triggerAt)))
+    : null;
 
   const actions = Array.isArray(body.actions) ? body.actions.map((action) => ({
     type: action.type,
@@ -35,7 +52,7 @@ function getWorkflowInput(body) {
     });
   }
 
-  if (actions.length > 0 && !triggerAt) {
+  if ((actions.length > 0 || recurrence !== "once") && !triggerAt) {
     const error = new Error("Set a run time before adding email or call actions.");
     error.status = 400;
     throw error;
@@ -64,6 +81,9 @@ function getWorkflowInput(body) {
     description: body.description,
     status: body.status,
     triggerAt,
+    recurrence,
+    recurrenceDayOfMonth,
+    timeZone,
     actions,
     // Retained for older records and older clients.
     notificationEmail: actions.length === 0 ? legacyEmail : "",
@@ -152,7 +172,11 @@ async function updateWorkflow(req, res, next) {
       message: action.message,
     })));
     const newActions = JSON.stringify(input.actions);
+    if (previousTriggerTime === nextTriggerTime && existingWorkflow.recurrence === input.recurrence && existingWorkflow.timeZone === input.timeZone) {
+      input.recurrenceDayOfMonth = existingWorkflow.recurrenceDayOfMonth;
+    }
     const reminderChanged = previousTriggerTime !== nextTriggerTime || oldActions !== newActions ||
+      existingWorkflow.recurrence !== input.recurrence || existingWorkflow.timeZone !== input.timeZone ||
       existingWorkflow.notificationEmail !== input.notificationEmail;
     if (reminderChanged) {
       input.actions = input.actions.map((action) => ({ ...action, lastAttemptedFor: null, executionStatus: "Pending", executionError: "" }));
@@ -165,6 +189,12 @@ async function updateWorkflow(req, res, next) {
       { ...input, ...(reminderChanged ? { emailSentAt: null } : {}) },
       { new: true, runValidators: true }
     );
+    if (reminderChanged) {
+      await ExecutionHistory.updateMany(
+        { workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" },
+        { $set: { status: "Cancelled", error: "The workflow schedule or action changed before the companion opened this call." } }
+      );
+    }
     res.json(workflow);
   } catch (error) {
     handleValidationError(error, res, next);
@@ -178,6 +208,7 @@ async function deleteWorkflow(req, res, next) {
     }
     const workflow = await Workflow.findOneAndDelete({ _id: req.params.id, owner: { $in: [req.user._id, ...(req.user.allowedPartners || []).filter((p) => p.role === "admin").map((p) => p.user)] } });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
+    await ExecutionHistory.updateMany({ workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" }, { $set: { status: "Cancelled", error: "The workflow was deleted before the companion opened this call." } });
     res.json({ message: "Workflow deleted successfully." });
   } catch (error) {
     next(error);
@@ -203,4 +234,88 @@ async function moveWorkflow(req, res, next) {
   } catch (error) { handleValidationError(error, res, next); }
 }
 
-module.exports = { createWorkflow, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow };
+async function duplicateWorkflow(req, res, next) {
+  try {
+    if (!isValidId(req.params.id) || !isValidId(req.body?.workspaceId)) {
+      return res.status(400).json({ message: "A valid workflow and destination workspace are required." });
+    }
+    const source = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...(req.user.allowedPartners || []).filter((partner) => partner.role === "admin").map((partner) => partner.user)] } });
+    if (!source) return res.status(404).json({ message: "Workflow not found or you do not have permission to copy it." });
+    const workspace = await Workspace.findOne({ _id: req.body.workspaceId, owner: req.user._id });
+    if (!workspace) return res.status(404).json({ message: "Choose one of your own workspaces for the copy." });
+    const copy = await Workflow.create({
+      owner: req.user._id,
+      workspace: workspace._id,
+      name: `${source.name} (Copy)`.slice(0, 100),
+      description: source.description,
+      status: "Paused",
+      triggerAt: null,
+      recurrence: "once",
+      timeZone: source.timeZone || "UTC",
+      notificationEmail: "",
+      actions: source.actions.map((action) => ({
+        type: action.type,
+        recipientEmail: action.recipientEmail,
+        recipientPhone: action.recipientPhone,
+        subject: action.subject,
+        message: action.message,
+      })),
+    });
+    copy._doc.accessRole = "owner";
+    res.status(201).json(copy);
+  } catch (error) { handleValidationError(error, res, next); }
+}
+
+async function getWorkflowHistory(req, res, next) {
+  try {
+    if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid workflow ID." });
+    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...(req.user.allowedPartners || []).map((partner) => partner.user)] } }).select("_id owner");
+    if (!workflow) return res.status(404).json({ message: "Workflow not found." });
+    const entries = await ExecutionHistory.find({ workflow: workflow._id, owner: workflow.owner }).sort({ attemptedAt: -1 }).limit(100).lean();
+    res.json(entries);
+  } catch (error) { next(error); }
+}
+
+async function getReadyCalls(req, res, next) {
+  try {
+    const legacyDue = await Workflow.find({ owner: req.user._id, status: "Active", triggerAt: { $lte: new Date() }, "actions.type": "call", "actions.executionStatus": "Ready" });
+    for (const workflow of legacyDue) {
+      for (const action of workflow.actions.filter((item) => item.type === "call" && item.executionStatus === "Ready")) {
+        const exists = await ExecutionHistory.exists({ workflow: workflow._id, actionId: action._id, scheduledFor: workflow.triggerAt });
+        if (!exists) await ExecutionHistory.create({ workflow: workflow._id, owner: workflow.owner, workspace: workflow.workspace, actionId: action._id, actionType: "call", recipient: action.recipientPhone, status: "Ready", scheduledFor: workflow.triggerAt });
+      }
+    }
+    const entries = await ExecutionHistory.find({ owner: req.user._id, actionType: "call", status: "Ready" })
+      .populate("workflow", "name status")
+      .sort({ attemptedAt: 1 }).limit(100).lean();
+    res.json(entries.filter((entry) => entry.workflow?.status === "Active").map((entry) => ({
+      id: String(entry._id), workflowId: String(entry.workflow._id), workflowName: entry.workflow.name,
+      actionId: String(entry.actionId), recipientPhone: entry.recipient, scheduledFor: entry.scheduledFor,
+    })));
+  } catch (error) { next(error); }
+}
+
+async function markCallOpened(req, res, next) {
+  try {
+    if (!isValidId(req.params.runId)) return res.status(400).json({ message: "Invalid call run ID." });
+    const entry = await ExecutionHistory.findOneAndUpdate(
+      { _id: req.params.runId, owner: req.user._id, actionType: "call", status: "Ready" },
+      { $set: { status: "Opened" } }, { new: true }
+    );
+    if (!entry) return res.status(404).json({ message: "Ready call was not found." });
+    const currentWorkflow = await Workflow.findOne({
+      _id: entry.workflow, owner: req.user._id, triggerAt: entry.scheduledFor,
+      "actions._id": entry.actionId, "actions.lastAttemptedFor": entry.scheduledFor,
+    });
+    if (currentWorkflow) {
+      const currentAction = currentWorkflow.actions.id(entry.actionId);
+      if (currentAction) {
+        currentAction.executionStatus = "Opened";
+        await currentWorkflow.save();
+      }
+    }
+    res.json({ message: "Call launch recorded." });
+  } catch (error) { next(error); }
+}
+
+module.exports = { createWorkflow, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, getWorkflowHistory, getReadyCalls, markCallOpened };

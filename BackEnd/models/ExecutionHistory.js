@@ -1,0 +1,19 @@
+const mongoose = require("mongoose");
+
+const executionHistorySchema = new mongoose.Schema({
+  workflow: { type: mongoose.Schema.Types.ObjectId, ref: "Workflow", required: true, index: true },
+  owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  workspace: { type: mongoose.Schema.Types.ObjectId, ref: "Workspace", default: null },
+  actionId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  actionType: { type: String, enum: ["email", "call"], required: true },
+  recipient: { type: String, default: "" },
+  status: { type: String, enum: ["Sent", "Failed", "Ready", "Opened", "Cancelled"], required: true },
+  scheduledFor: { type: Date, required: true },
+  attemptedAt: { type: Date, default: Date.now },
+  error: { type: String, default: "" },
+}, { timestamps: true });
+
+executionHistorySchema.index({ workflow: 1, attemptedAt: -1 });
+executionHistorySchema.index({ owner: 1, actionType: 1, status: 1, attemptedAt: 1 });
+
+module.exports = mongoose.model("ExecutionHistory", executionHistorySchema);

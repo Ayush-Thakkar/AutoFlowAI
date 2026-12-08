@@ -13,7 +13,7 @@ const workflowActionSchema = new mongoose.Schema({
   lastAttemptedFor: { type: Date, default: null },
   executionStatus: {
     type: String,
-    enum: ["Pending", "Processing", "Ready", "Sent", "Failed"],
+    enum: ["Pending", "Processing", "Ready", "Opened", "Sent", "Failed"],
     default: "Pending",
   },
   executionError: { type: String, default: "" },
@@ -53,6 +53,13 @@ const workflowSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    recurrence: {
+      type: String,
+      enum: ["once", "daily", "weekly", "monthly"],
+      default: "once",
+    },
+    recurrenceDayOfMonth: { type: Number, min: 1, max: 31, default: null },
+    timeZone: { type: String, default: "UTC" },
     notificationEmail: {
       type: String,
       trim: true,
