@@ -13,6 +13,8 @@ router.patch("/profile", requireAuth, settingsController.updateProfile);
 router.patch("/password", requireAuth, settingsController.changePassword);
 router.patch("/notifications", requireAuth, settingsController.updateNotifications);
 router.get("/invitations", requireAuth, settingsController.getIncomingInvitations);
+router.get("/invitations/blocked", requireAuth, settingsController.getBlockedInvitations);
+router.post("/invitations/:inviteId/unblock", requireAuth, settingsController.unblockInvitationSender);
 router.post("/invitations/:inviteId/accept", requireAuth, settingsController.acceptInvite);
 router.post("/invitations/:inviteId/reject", requireAuth, settingsController.rejectInvite);
 router.get("/partners", requireAuth, settingsController.listPartners);

@@ -31,7 +31,7 @@ const api = axios.create({
 });
 
 const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-const emptyForm = { name: "", description: "", status: "Active", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [] };
+const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [] };
 
 function friendlyError(error) {
   return error.response?.data?.message || "Could not reach the backend. Check that the API and MongoDB are running.";
@@ -76,6 +76,7 @@ function App() {
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [activePage, setActivePage] = useState("workflows");
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [accountDialog, setAccountDialog] = useState("");
@@ -91,6 +92,7 @@ function App() {
   const [partnerForm, setPartnerForm] = useState({ email: "", role: "member" });
   const [partnerLoading, setPartnerLoading] = useState(false);
   const [incomingInvitations, setIncomingInvitations] = useState([]);
+  const [blockedInvitations, setBlockedInvitations] = useState([]);
   const [invitationLoading, setInvitationLoading] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
@@ -147,7 +149,7 @@ function App() {
       setWorkspaces(available);
       setOwnedWorkspaceCount(data.ownedCount || 0);
       setMaxWorkspaces(data.maxWorkspaces || 2);
-      const selected = available.find((workspace) => workspace.id === preferredId)
+      const selected = available.find((workspace) => workspace.id === preferredId || workspace.ownerId === preferredId)
         || available.find((workspace) => workspace.isOwner)
         || available[0]
         || null;
@@ -175,6 +177,7 @@ function App() {
     setEditing(null);
     setSearch("");
     setStatusFilter("all");
+    setCategoryFilter("all");
     await loadWorkflows(workspace.id);
   }
 
@@ -379,9 +382,13 @@ function App() {
     setInvitationLoading(true);
     setSettingsError("");
     try {
-      const { data } = await api.get("/auth/invitations");
-      setIncomingInvitations(data);
-      return data;
+      const [incoming, blocked] = await Promise.all([
+        api.get("/auth/invitations"),
+        api.get("/auth/invitations/blocked"),
+      ]);
+      setIncomingInvitations(incoming.data);
+      setBlockedInvitations(blocked.data);
+      return incoming.data;
     } catch (requestError) {
       setSettingsError(friendlyError(requestError));
       return [];
@@ -395,7 +402,17 @@ function App() {
       const { data } = await api.post(`/auth/invitations/${invitation.id}/${response}`);
       setSettingsMessage(data.message);
       await loadIncomingInvitations();
-      if (response === "accept") await loadWorkspaces(activeWorkspace?.id);
+      if (response === "accept") await loadWorkspaces(data.ownerId);
+    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+  }
+
+  async function unblockInvitation(invitation) {
+    setSettingsError("");
+    setSettingsMessage("");
+    try {
+      const { data } = await api.post(`/auth/invitations/${invitation.id}/unblock`);
+      setSettingsMessage(data.message);
+      await loadIncomingInvitations();
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
@@ -470,11 +487,14 @@ function App() {
   const visibleWorkflows = useMemo(() => {
     const query = search.trim().toLowerCase();
     return workflows.filter((workflow) => {
-      const matchesSearch = `${workflow.name} ${workflow.description}`.toLowerCase().includes(query);
+      const matchesSearch = `${workflow.name} ${workflow.description} ${workflow.category || "General"} ${(workflow.tags || []).join(" ")}`.toLowerCase().includes(query);
       const matchesStatus = statusFilter === "all" || workflow.status.toLowerCase() === statusFilter;
-      return matchesSearch && matchesStatus;
+      const matchesCategory = categoryFilter === "all" || (workflow.category || "General") === categoryFilter;
+      return matchesSearch && matchesStatus && matchesCategory;
     });
-  }, [workflows, search, statusFilter]);
+  }, [workflows, search, statusFilter, categoryFilter]);
+
+  const workflowCategories = [...new Set(workflows.map((workflow) => workflow.category || "General"))].sort((a, b) => a.localeCompare(b));
 
   function openCreate() {
     if (!activeWorkspace?.isOwner) {
@@ -503,6 +523,8 @@ function App() {
     setForm({
       name: workflow.name,
       description: workflow.description || "",
+      category: workflow.category || "General",
+      tagsText: (workflow.tags || []).join(", "),
       status: workflow.status || "Active",
       triggerAt: toLocalDateTime(workflow.triggerAt),
       recurrence: workflow.recurrence || "once",
@@ -575,6 +597,7 @@ function App() {
     try {
       const workflowInput = {
         ...form,
+        tags: form.tagsText.split(",").map((tag) => tag.trim()).filter(Boolean),
         workspaceId: activeWorkspace.id,
         triggerAt: form.triggerAt ? new Date(form.triggerAt).toISOString() : null,
         notificationEmail: "",
@@ -584,6 +607,7 @@ function App() {
           return actionInput;
         }),
       };
+      delete workflowInput.tagsText;
       if (editing) {
         const { data } = await api.put(`/workflows/${editing._id}`, workflowInput);
         setWorkflows((items) => items.map((item) => item._id === data._id ? data : item));
@@ -732,7 +756,10 @@ function App() {
             </div>
             <div className="list-toolbar">
               <label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search workflows..." /></label>
-              <label className="filter-control"><Command size={15} /><select aria-label="Filter workflows by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All workflows</option><option value="active">Active</option><option value="paused">Paused</option></select><ChevronDown size={14} /></label>
+              <div className="toolbar-filters">
+                <label className="filter-control category-filter"><span>Category</span><select aria-label="Filter workflows by category" value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}><option value="all">All</option>{workflowCategories.map((category) => <option key={category} value={category}>{category}</option>)}</select><ChevronDown size={14} /></label>
+                <label className="filter-control"><Command size={15} /><select aria-label="Filter workflows by status" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">All statuses</option><option value="active">Active</option><option value="paused">Paused</option></select><ChevronDown size={14} /></label>
+              </div>
             </div>
             <div className="workflow-table-wrap">
               <div className="table-head"><span>WORKFLOW</span><span>STATUS</span><span>LAST UPDATED</span><span aria-label="Actions" /></div>
@@ -746,6 +773,7 @@ function App() {
                         <div className="workflow-text">
                           <strong>{workflow.name}</strong>
                           <span>{workflow.description || "No description added"}</span>
+                          <span className="workflow-labels"><small className="category-badge">{workflow.category || "General"}</small>{(workflow.tags || []).map((tag) => <small className="workflow-tag" key={tag}>{tag}</small>)}</span>
                           {workflow.triggerAt && <small className="reminder-note">{workflow.recurrence && workflow.recurrence !== "once" ? `Repeats ${workflow.recurrence} · next run` : workflow.actions?.some((action) => action.type === "call") ? "Actions scheduled" : "Email reminder"} {formatDateTime(workflow.triggerAt)}</small>}
                           {workflow.actions?.length > 0 && <span className="workflow-action-tags">{workflow.actions.map((action) => <span className="workflow-action-item" key={action._id}><small className={`action-tag action-tag-${action.type}`}>{action.type === "email" ? <Mail size={11} /> : <Phone size={11} />}{action.type === "email" ? "Email" : "Call"}{action.executionStatus && action.executionStatus !== "Pending" ? ` · ${action.type === "call" && action.executionStatus === "Ready" ? "Ready" : action.executionStatus}` : ""}</small></span>)}</span>}
                         </div>
@@ -760,7 +788,7 @@ function App() {
                 <div className="empty-state">
                   <div className="empty-icon"><Sparkles size={22} /></div>
                   <strong>{workflows.length ? "No matching workflows" : activeWorkspace?.isOwner ? "Your first workflow starts here" : "No workflows in this workspace"}</strong>
-                  <p>{workflows.length ? "Try another search or status filter." : activeWorkspace?.isOwner ? "Create a workflow to keep a routine or process organized." : "There are no shared workflows here yet."}</p>
+                  <p>{workflows.length ? "Try another search or filter." : activeWorkspace?.isOwner ? "Create a workflow to keep a routine or process organized." : "There are no shared workflows here yet."}</p>
                   {!workflows.length && activeWorkspace?.isOwner && <button className="primary-button small-button" onClick={openCreate}><Plus size={16} />Create first workflow</button>}
                 </div>
               )}
@@ -778,6 +806,8 @@ function App() {
               <div className="editor-fields">
                 <label className="form-label">Workflow name <span>*</span><input autoFocus maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Enter Workflow Name" /></label>
                 <label className="form-label">Description <small>OPTIONAL</small><textarea maxLength={500} rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="About the workflow" /></label>
+                <label className="form-label">Category<input maxLength={50} list="workflow-category-options" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} placeholder="General" /><datalist id="workflow-category-options"><option value="General" /><option value="Personal" /><option value="Study" /><option value="Work" /><option value="Follow-up" /></datalist></label>
+                <label className="form-label">Tags <small>OPTIONAL · COMMA SEPARATED</small><input maxLength={309} value={form.tagsText} onChange={(event) => setForm({ ...form, tagsText: event.target.value })} placeholder="study, report, follow-up" /><small className="field-hint">Use up to 10 tags. Separate each tag with a comma.</small></label>
                 <label className="form-label">Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Active</option><option>Paused</option></select></label>
               </div>
               <div className="schedule-fields">
@@ -843,7 +873,20 @@ function App() {
               {settingsSection === "Profile" && <section><h3>Profile</h3><p className="settings-copy">Update the name shown to collaborators. Your email is used to sign in.</p><form onSubmit={saveProfile}><label className="form-label">Full name<input required maxLength={80} value={profileForm.name} onChange={(event) => setProfileForm({ name: event.target.value })} /></label><label className="form-label">Email address<input value={user.email} readOnly /></label><button className="primary-button" type="submit">Save profile</button></form></section>}
               {settingsSection === "Security and Data" && <section><h3>Security and Data</h3><p className="settings-copy">Change your password or download a copy of your account and workflows.</p><form onSubmit={changePassword}><label className="form-label">Current password<input type="password" autoComplete="current-password" required value={passwordForm.currentPassword} onChange={(event) => setPasswordForm({ ...passwordForm, currentPassword: event.target.value })} /></label><label className="form-label">New password<input type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={passwordForm.newPassword} onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })} /></label><label className="form-label">Confirm new password<input type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={passwordForm.confirmPassword} onChange={(event) => setPasswordForm({ ...passwordForm, confirmPassword: event.target.value })} /></label><button className="primary-button" type="submit">Change password</button></form><div className="settings-data-export"><div><strong>Export your data</strong><p>Download your account details and workflows as a JSON file.</p></div><button className="secondary-button" onClick={exportData}>Download data</button></div></section>}
               {settingsSection === "Users" && <section><h3>Users (Allowed partners)</h3><p className="settings-copy">Invite people by email. Members can view workflows; admins can edit workflows and manage access.</p>{accessAccounts.length > 1 && <label className="form-label">Manage access for<select value={accessOwnerId} onChange={(event) => { setAccessOwnerId(event.target.value); loadPartners(event.target.value); }} >{accessAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>}<form className="partner-invite-form" onSubmit={invitePartner}><label className="form-label">Email address<input type="email" required maxLength={254} value={partnerForm.email} onChange={(event) => setPartnerForm({ ...partnerForm, email: event.target.value })} placeholder="person@example.com" /></label><label className="form-label">Role<select value={partnerForm.role} onChange={(event) => setPartnerForm({ ...partnerForm, role: event.target.value })}><option value="member">Member — view workflows</option><option value="admin">Admin — edit and manage access</option></select></label><button className="primary-button" disabled={partnerLoading}>{partnerLoading ? "Sending…" : "Send invitation"}</button></form><div className="partner-list"><h4>People with access</h4>{partners.length === 0 && <p className="settings-empty">No partners yet.</p>}{partners.map((partner) => <div className="partner-row" key={partner.id}><div><strong>{partner.name}</strong><small>{partner.email}</small></div><select aria-label={`Role for ${partner.name}`} value={partner.role} onChange={(event) => updatePartner(partner, event.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><button className="row-action delete-action" onClick={() => removePartner(partner)}>Remove</button></div>)}</div>{pendingInvites.length > 0 && <div className="partner-list"><h4>Pending invitations</h4>{pendingInvites.map((invite) => <div className="partner-row" key={invite._id}><div><strong>{invite.email}</strong><small>{invite.role} · expires {formatDate(invite.expiresAt)}</small></div><button className="row-action delete-action" onClick={() => cancelInvite(invite)}>Cancel</button></div>)}</div>}<p className="settings-footnote">Invitation email requires SMTP to be configured in the backend.</p></section>}
-              {settingsSection === "Notifications" && <section><h3>Notifications</h3><p className="settings-copy">Review collaboration invitations sent to your account.</p><div className="invitation-inbox"><div className="invitation-inbox-heading"><h4>Invitations</h4><button className="inbox-refresh" onClick={loadIncomingInvitations}>Refresh</button></div>{invitationLoading ? <p className="settings-empty">Checking for invitations…</p> : incomingInvitations.length === 0 ? <p className="settings-empty">You have no pending invitations.</p> : incomingInvitations.map((invitation) => <article className="inbox-invitation" key={invitation.id}><div className="inbox-invitation-copy"><strong>{invitation.ownerName} invited you</strong><span>{invitation.ownerEmail}</span><p>Role: <b>{invitation.role}</b> · Expires {formatDate(invitation.expiresAt)}</p><small>{invitation.role === "member" ? "You can view their workflows." : "You can edit workflows and manage partner access."}</small></div><div className="inbox-invitation-actions"><button className="secondary-button invitation-reject" onClick={() => respondToInvitation(invitation, "reject")}>Reject</button><button className="primary-button" onClick={() => respondToInvitation(invitation, "accept")}>Accept</button></div></article>)}</div><label className="setting-toggle"><span><strong>Invitation update emails</strong><small>Email me when a collaborator accepts my invitation.</small></span><input type="checkbox" checked={user.notificationPreferences?.inviteUpdates !== false} onChange={(event) => updateInviteNotifications(event.target.checked)} /></label><p className="settings-footnote">Workflow email and call actions are controlled separately in each workflow.</p></section>}
+              {settingsSection === "Notifications" && <section>
+                <h3>Notifications</h3>
+                <p className="settings-copy">Review collaboration invitations sent to your account.</p>
+                <div className="invitation-inbox">
+                  <div className="invitation-inbox-heading"><h4>Invitations</h4><button className="inbox-refresh" onClick={loadIncomingInvitations}>Refresh</button></div>
+                  {invitationLoading ? <p className="settings-empty">Checking for invitations…</p> : incomingInvitations.length === 0 ? <p className="settings-empty">You have no pending invitations.</p> : incomingInvitations.map((invitation) => <article className="inbox-invitation" key={invitation.id}><div className="inbox-invitation-copy"><strong>{invitation.ownerName} invited you</strong><span>{invitation.ownerEmail}</span><p>Role: <b>{invitation.role}</b> · Expires {formatDate(invitation.expiresAt)}</p><small>{invitation.role === "member" ? "You can view their workflows." : "You can edit workflows and manage partner access."}</small></div><div className="inbox-invitation-actions"><button className="secondary-button invitation-reject" onClick={() => respondToInvitation(invitation, "reject")}>Reject</button><button className="primary-button" onClick={() => respondToInvitation(invitation, "accept")}>Accept</button></div></article>)}
+                </div>
+                <div className="blocked-invitations">
+                  <div><h4>Rejected invitations</h4><p>Unblock a sender to let them invite you again before the seven-day cooldown ends.</p></div>
+                  {blockedInvitations.length === 0 ? <p className="settings-empty">You have no active invitation cooldowns.</p> : blockedInvitations.map((invitation) => <article className="blocked-invitation" key={invitation.id}><div><strong>{invitation.ownerName}</strong><small>{invitation.ownerEmail}</small><small>Cooldown ends {formatDateTime(invitation.cooldownUntil)}</small></div><button className="secondary-button" onClick={() => unblockInvitation(invitation)}>Unblock sender</button></article>)}
+                </div>
+                <label className="setting-toggle"><span><strong>Invitation update emails</strong><small>Email me when a collaborator accepts my invitation.</small></span><input type="checkbox" checked={user.notificationPreferences?.inviteUpdates !== false} onChange={(event) => updateInviteNotifications(event.target.checked)} /></label>
+                <p className="settings-footnote">Workflow email and call actions are controlled separately in each workflow.</p>
+              </section>}
             </div>
           </div>
           <div className="modal-actions"><button className="secondary-button" onClick={() => setAccountDialog("")}>Close</button></div>

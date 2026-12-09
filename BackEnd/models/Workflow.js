@@ -44,6 +44,8 @@ const workflowSchema = new mongoose.Schema(
       maxlength: [500, "Description cannot exceed 500 characters."],
       default: "",
     },
+    category: { type: String, trim: true, maxlength: [50, "Category cannot exceed 50 characters."], default: "General" },
+    tags: { type: [{ type: String, trim: true, lowercase: true, maxlength: [30, "Tags cannot exceed 30 characters."] }], default: [] },
     status: {
       type: String,
       enum: ["Active", "Paused"],

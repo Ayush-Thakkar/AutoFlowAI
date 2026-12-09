@@ -2,11 +2,13 @@ const mongoose = require("mongoose");
 const Workspace = require("../models/Workspace");
 const Workflow = require("../models/Workflow");
 const { ensureDefaultWorkspace } = require("../services/workspaceService");
+const { getSharedOwners, getSharedOwnerIds } = require("../services/sharedAccessService");
 
 async function listWorkspaces(req, res, next) {
   try {
-    const rolesByOwner = new Map((req.user.allowedPartners || []).map((partner) => [String(partner.user), partner.role]));
-    const ownerIds = [req.user._id, ...rolesByOwner.keys()];
+    const sharedOwners = await getSharedOwners(req.user._id);
+    const rolesByOwner = new Map(sharedOwners.map(({ owner, role }) => [String(owner._id), role]));
+    const ownerIds = [req.user._id, ...sharedOwners.map(({ owner }) => owner._id)];
     for (const ownerId of ownerIds) await ensureDefaultWorkspace(ownerId);
 
     const workspaces = await Workspace.find({ owner: { $in: ownerIds } }).populate("owner", "name email").sort({ createdAt: 1 });
@@ -93,7 +95,8 @@ async function createWorkspace(req, res, next) {
 async function getWorkspace(req, res, next) {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: "Invalid workspace ID." });
-    const allowedOwnerIds = [req.user._id, ...(req.user.allowedPartners || []).map((partner) => partner.user)];
+    const sharedOwnerIds = await getSharedOwnerIds(req.user._id);
+    const allowedOwnerIds = [req.user._id, ...sharedOwnerIds];
     const workspace = await Workspace.findOne({ _id: req.params.id, owner: { $in: allowedOwnerIds } });
     if (!workspace) return res.status(404).json({ message: "Workspace not found." });
     res.json(workspace);
@@ -109,7 +112,8 @@ async function setWorkspaceWorkflowStatus(req, res, next) {
     if (!workspace) return res.status(404).json({ message: "Workspace not found." });
     const ownerId = String(workspace.owner);
     const isOwner = ownerId === String(req.user._id);
-    const isAdmin = (req.user.allowedPartners || []).some((partner) => String(partner.user) === ownerId && partner.role === "admin");
+    const sharedOwners = await getSharedOwners(req.user._id);
+    const isAdmin = sharedOwners.some(({ owner: sharedOwner, role }) => String(sharedOwner._id) === ownerId && role === "admin");
     if (!isOwner && !isAdmin) return res.status(403).json({ message: "Only workspace owners and admins can manage workflows." });
     const result = await Workflow.updateMany({ workspace: workspace._id, owner: workspace.owner }, { $set: { status } });
     res.json({ status, modifiedCount: result.modifiedCount, message: `All workflows are now ${status.toLowerCase()}.` });

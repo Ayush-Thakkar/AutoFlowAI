@@ -6,6 +6,7 @@ const partnerInviteSchema = new mongoose.Schema({
   role: { type: String, enum: ["member", "admin"], required: true },
   status: { type: String, enum: ["pending", "rejected"], default: "pending", index: true },
   rejectedAt: { type: Date, default: null },
+  cooldownClearedAt: { type: Date, default: null },
   // Retained to satisfy the unique index created by the earlier link-invite version.
   // New invitations use inbox actions; this random value is never sent to recipients.
   tokenHash: { type: String, required: true, unique: true, select: false },

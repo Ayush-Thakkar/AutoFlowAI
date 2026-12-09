@@ -24,3 +24,27 @@
 - MongoDB and the backend API must be running for account and workflow features.
 - SMTP must be configured to send invitation emails.
 - The invitation changes were not build- or test-verified.
+
+## 2026-12-08 — Workspace and workflow management
+
+### Workspace management
+- Added options to rename and delete workspaces.
+- Workflows are moved to another workspace before a non-empty workspace is deleted.
+- Added controls to pause or resume all workflows in a workspace.
+- Added the ability to move individual workflows between owned workspaces.
+
+### Workflow scheduling and history
+- Added daily, weekly, and monthly schedules using the browser's timezone.
+- Added run history for email results and phone-call handoffs.
+- Added workflow duplication. Copies start paused and unscheduled for review.
+- Replaced the browser's workflow-delete prompt with a styled confirmation dialog.
+- Adjusted workflow row spacing and added a menu for secondary actions.
+
+### Backend and companion
+- Added execution-history storage and APIs for history, duplication, and workspace actions.
+- Updated the Windows companion to fetch queued calls and acknowledge when it opens the phone link.
+- Restart the companion to use the updated call queue; its credentials do not need to be set up again.
+
+### Configuration and verification
+- MongoDB and the backend must be running for these features.
+- These changes were not build- or test-verified.

@@ -18,6 +18,7 @@ An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD,
 - `middleware/requireAuth.js` verifies the signed-in user before protected operations.
 - `services/emailService.js` sends reminder emails through SMTP.
 - `services/workspaceService.js` creates the default workspace and assigns older workflows to it.
+- `services/sharedAccessService.js` resolves workspace owners who have granted the signed-in user access.
 - `jobs/workflowReminderJob.js` checks due actions, records their results, and advances recurring schedules.
 - `server.js` connects to MongoDB, mounts routes, and starts the reminder job.
 
@@ -41,6 +42,8 @@ The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to c
 
 - `name`: required, up to 100 characters.
 - `description`: optional, up to 500 characters.
+- `category`: optional grouping label, defaults to `General`, up to 50 characters.
+- `tags`: up to 10 short labels that can be searched from the workflow list.
 - `status`: `Active` or `Paused`, defaults to `Active`.
 - `triggerAt`: date/time when workflow actions should run.
 - `actions`: an array of independent `email` or `call` actions. Email actions have a recipient, subject, and message. Call actions have an international-format phone number. They become ready at the scheduled time and are opened by the local Windows companion through a `tel:` link.
@@ -64,6 +67,8 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 | `GET` | `/api/auth/partners?ownerId=...` | List partners/invites for self or an admin-managed account |
 | `POST` | `/api/auth/partners/invites` | Send a 7-day collaborator email invitation |
 | `GET` | `/api/auth/invitations` | List invitations addressed to the signed-in user's email |
+| `GET` | `/api/auth/invitations/blocked` | List active rejected-invitation cooldowns for the signed-in user |
+| `POST` | `/api/auth/invitations/:inviteId/unblock` | Let the invite sender invite the signed-in user again before the cooldown ends |
 | `POST` | `/api/auth/invitations/:inviteId/accept` | Accept a collaboration invitation |
 | `POST` | `/api/auth/invitations/:inviteId/reject` | Reject an invitation and start a 7-day resend cooldown |
 | `PATCH` | `/api/auth/partners/:partnerId?ownerId=...` | Change a partner's role |
@@ -86,7 +91,7 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 | `PUT` | `/api/workflows/:id` | Update a workflow |
 | `DELETE` | `/api/workflows/:id` | Delete a workflow |
 
-Collaboration invitations are delivered by email and appear in the recipient's in-app Notifications inbox after they sign in (or create an account with the invited email). The recipient explicitly accepts or rejects. A rejected invite cannot be resent by that account owner for seven days.
+Collaboration invitations are delivered by email and appear in the recipient's in-app Notifications inbox after they sign in (or create an account with the invited email). The recipient explicitly accepts or rejects. A rejected invite cannot be resent by that account owner for seven days unless the recipient unblocks the sender in Notifications. Unblocking clears the cooldown but does not send another invitation.
 
 Example body with separate email and scheduled call actions:
 

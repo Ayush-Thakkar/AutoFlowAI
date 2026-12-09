@@ -3,6 +3,7 @@ const User = require("../models/User");
 const PartnerInvite = require("../models/PartnerInvite");
 const { createPasswordHash, passwordMatches } = require("../services/authService");
 const { sendPartnerInvite, sendPartnerAccepted } = require("../services/emailService");
+const { getSharedOwners } = require("../services/sharedAccessService");
 
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const INVITATION_COOLDOWN_DAYS = 7;
@@ -11,9 +12,8 @@ const safeUser = (user) => ({ id: String(user._id), name: user.name, email: user
 async function getAccessOwner(req, ownerId) {
   const id = ownerId || String(req.user._id);
   const isSelf = id === String(req.user._id);
-  const adminAccess = (req.user.allowedPartners || []).some((entry) => String(entry.user) === id && entry.role === "admin");
-  if (!isSelf && !adminAccess) return null;
-  return User.findById(id);
+  if (isSelf) return User.findById(id);
+  return User.findOne({ _id: id, allowedPartners: { $elemMatch: { user: req.user._id, role: "admin" } } });
 }
 
 async function updateProfile(req, res, next) {
@@ -56,8 +56,8 @@ async function listPartners(req, res, next) {
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
     const user = await owner.populate("allowedPartners.user", "name email");
     const pending = await PartnerInvite.find({ owner: owner._id, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] }).select("email role status expiresAt rejectedAt createdAt");
-    const adminOwnerIds = (req.user.allowedPartners || []).filter((p) => p.role === "admin").map((p) => p.user);
-    const adminOwners = await User.find({ _id: { $in: adminOwnerIds } }).select("name");
+    const sharedOwners = await getSharedOwners(req.user._id);
+    const adminOwners = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner);
     const accessAccounts = [{ id: String(req.user._id), name: "My account" }, ...adminOwners.map((account) => ({ id: String(account._id), name: `${account.name}'s account` }))];
     res.json({ partners: (user.allowedPartners || []).filter((p) => p.user).map((p) => ({ id: String(p.user._id), name: p.user.name, email: p.user.email, role: p.role })), pending, accessAccounts });
   } catch (error) { next(error); }
@@ -80,7 +80,7 @@ async function invitePartner(req, res, next) {
     if (priorInvite?.status === "pending" && priorInvite.expiresAt > now) {
       return res.status(409).json({ message: "An invitation to this email is already pending." });
     }
-    if (priorInvite?.status === "rejected" && priorInvite.expiresAt > now) {
+    if (priorInvite?.status === "rejected" && !priorInvite.cooldownClearedAt && priorInvite.expiresAt > now) {
       return res.status(429).json({ message: `This person rejected the invitation. You can invite them again after ${priorInvite.expiresAt.toLocaleString()}.` });
     }
 
@@ -90,6 +90,7 @@ async function invitePartner(req, res, next) {
       role,
       status: "pending",
       rejectedAt: null,
+      cooldownClearedAt: null,
       tokenHash: crypto.createHash("sha256").update(crypto.randomBytes(32)).digest("hex"),
       expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
     };
@@ -123,6 +124,38 @@ async function getIncomingInvitations(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function getBlockedInvitations(req, res, next) {
+  try {
+    const blocked = await PartnerInvite.find({
+      email: req.user.email,
+      status: "rejected",
+      cooldownClearedAt: null,
+      expiresAt: { $gt: new Date() },
+    }).populate("owner", "name email").sort({ rejectedAt: -1 });
+    res.json(blocked.filter((invite) => invite.owner).map((invite) => ({
+      id: String(invite._id),
+      ownerName: invite.owner.name,
+      ownerEmail: invite.owner.email,
+      rejectedAt: invite.rejectedAt,
+      cooldownUntil: invite.expiresAt,
+    })));
+  } catch (error) { next(error); }
+}
+
+async function unblockInvitationSender(req, res, next) {
+  try {
+    const invite = await PartnerInvite.findOneAndUpdate({
+      _id: req.params.inviteId,
+      email: req.user.email,
+      status: "rejected",
+      cooldownClearedAt: null,
+      expiresAt: { $gt: new Date() },
+    }, { $set: { cooldownClearedAt: new Date() } }, { new: true });
+    if (!invite) return res.status(404).json({ message: "This invitation cooldown is no longer active." });
+    res.json({ message: "Sender unblocked. They can send you a new invitation; no invitation was sent automatically." });
+  } catch (error) { next(error); }
+}
+
 async function acceptInvite(req, res, next) {
   try {
     const invite = await PartnerInvite.findOne({ _id: req.params.inviteId, email: req.user.email, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] });
@@ -134,7 +167,7 @@ async function acceptInvite(req, res, next) {
       try { await sendPartnerAccepted({ email: owner.email, partnerName: req.user.name }); }
       catch (error) { console.warn(`Could not send invitation update email: ${error.message}`); }
     }
-    res.json({ message: "Invitation accepted. Shared workflows are now available." });
+    res.json({ message: "Invitation accepted. Shared workflows are now available.", ownerId: String(invite.owner), role: invite.role });
   } catch (error) { next(error); }
 }
 
@@ -144,7 +177,7 @@ async function rejectInvite(req, res, next) {
     const cooldownUntil = new Date(rejectedAt.getTime() + INVITATION_COOLDOWN_DAYS * 24 * 60 * 60 * 1000);
     const invite = await PartnerInvite.findOneAndUpdate(
       { _id: req.params.inviteId, email: req.user.email, expiresAt: { $gt: rejectedAt }, $or: [{ status: "pending" }, { status: { $exists: false } }] },
-      { status: "rejected", rejectedAt, expiresAt: cooldownUntil },
+      { status: "rejected", rejectedAt, cooldownClearedAt: null, expiresAt: cooldownUntil },
       { new: true }
     );
     if (!invite) return res.status(404).json({ message: "This invitation is no longer available." });
@@ -189,4 +222,4 @@ async function cancelInvite(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { updateProfile, changePassword, updateNotifications, listPartners, invitePartner, getIncomingInvitations, acceptInvite, rejectInvite, changePartnerRole, removePartner, cancelInvite };
+module.exports = { updateProfile, changePassword, updateNotifications, listPartners, invitePartner, getIncomingInvitations, getBlockedInvitations, unblockInvitationSender, acceptInvite, rejectInvite, changePartnerRole, removePartner, cancelInvite };
