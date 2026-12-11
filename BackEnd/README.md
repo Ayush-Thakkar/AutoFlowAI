@@ -117,3 +117,16 @@ Example body with separate email and scheduled call actions:
 ```
 
 The React frontend is in the sibling `FrontEnd/` folder. Start it in a second terminal using `npm install` and `npm run dev`; its setup notes are in `FrontEnd/README.md`.
+
+# Workflow Assistant
+
+The Workflow Assistant uses the OpenAI Agents SDK from the authenticated backend. Add an API key to `BackEnd/.env` (never the React `.env`):
+
+```env
+OPENAI_API_KEY=your_api_key
+OPENAI_AGENT_MODEL=gpt-4.1-mini
+```
+
+Restart the backend after updating the environment. API usage is billed through the OpenAI API Platform separately from a ChatGPT subscription. Without the key, the rest of AutoFlowAI continues to work and the assistant reports that it is not configured.
+
+The authenticated `POST /api/agent/chat` endpoint can list workflows the user can access, read recent run history, and save drafts in the user's own selected workspace. It does not have tools to activate workflows or execute email/call actions. Drafts are always stored with `Paused` status for the user to review.

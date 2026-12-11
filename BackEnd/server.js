@@ -6,6 +6,7 @@ const cors = require("cors");
 const workflowRoutes = require("./routes/workflowRoutes");
 const authRoutes = require("./routes/authRoutes");
 const workspaceRoutes = require("./routes/workspaceRoutes");
+const agentRoutes = require("./routes/agentRoutes");
 const { getSecret } = require("./services/authService");
 const { startWorkflowReminderJob } = require("./jobs/workflowReminderJob");
 
@@ -33,6 +34,7 @@ app.get("/", (req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/workspaces", workspaceRoutes);
 app.use("/api/workflows", workflowRoutes);
+app.use("/api/agent", agentRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);

@@ -48,3 +48,42 @@
 ### Configuration and verification
 - MongoDB and the backend must be running for these features.
 - These changes were not build- or test-verified.
+
+## 2026-12-09 Addition of Workflow tools and tested simple agent
+- Added a Workflow Assistant page to help answer questions about accessible workflows and recent run history.
+- Added the OpenAI Agents SDK and Zod dependencies.
+- Added the authenticated POST /api/agent/chat backend endpoint.
+- Added tools for listing accessible workflows, reading their recent run history, and saving workflow drafts.
+### Safety and access
+- Workflow drafts are saved as Paused and can be reviewed in the workflow editor.
+- The assistant cannot activate workflows or trigger email and call actions.
+- Draft creation is limited to workspaces owned by the signed-in user.
+- Added a limit of 10 assistant messages per user per minute.
+- Kept the assistant chat in browser memory and cleared it when switching workspaces or accounts.
+### Setup
+- Added OPENAI_API_KEY and OPENAI_AGENT_MODEL to BackEnd/.env.example.
+- Documented assistant setup in BackEnd/README.md.
+- The assistant requires an OpenAI API key in the backend .env file. API usage is billed separately from a ChatGPT subscription.
+### Verification
+- git diff --check completed without whitespace issues.
+- Tests and app startup were not run.
+
+## 2026-12-10 — Database configuration and assistant input fix
+
+### MongoDB and sign-in troubleshooting
+- Matched the backend MongoDB database name in `BackEnd/.env` to the existing `AutoFlow_AI` database to avoid the case mismatch error with `autoflow_ai`.
+- Updated `BackEnd/.env.example` to use the same database name for future setup.
+- Identified that the reported MongoDB exception came from the signup endpoint; the app initially opens on the signup form, so returning users need to switch to Sign in.
+- Confirmed that changing `AUTH_SECRET` invalidates old sessions but does not change stored passwords.
+
+### Workflow Assistant
+- Fixed agent conversation history formatting to pass typed text content arrays expected by the OpenAI Agents SDK, addressing `item.content.map is not a function`.
+
+### Verification
+- Configuration and SDK input shape were inspected; the app and automated tests were not run.
+
+### Settings and account menu
+- Added separate Settings, Help, and Log out dialogs.
+- Settings includes Profile, Security and Data, Users (Allowed partners), and Notifications sections.
+- Added profile name editing, password changes, and JSON data export.
+- Added a confirmation step before logging out.

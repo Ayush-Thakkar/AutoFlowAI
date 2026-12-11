@@ -5,6 +5,7 @@ import {
   Activity,
   ArrowDownUp,
   Bell,
+  Bot,
   ChevronDown,
   ChevronRight,
   CircleHelp,
@@ -78,6 +79,9 @@ function App() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [activePage, setActivePage] = useState("workflows");
+  const [assistantMessages, setAssistantMessages] = useState([{ role: "assistant", content: "Hi! I can help you check your workflows or prepare a paused draft. What would you like to do?" }]);
+  const [assistantInput, setAssistantInput] = useState("");
+  const [assistantBusy, setAssistantBusy] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [accountDialog, setAccountDialog] = useState("");
   const [settingsSection, setSettingsSection] = useState("Profile");
@@ -174,6 +178,7 @@ function App() {
     setActiveWorkspace(workspace);
     localStorage.setItem("autoflow-workspace", workspace.id);
     setActivePage("workflows");
+    setAssistantMessages([{ role: "assistant", content: "Hi! I can help you check your workflows or prepare a paused draft. What would you like to do?" }]);
     setEditing(null);
     setSearch("");
     setStatusFilter("all");
@@ -310,6 +315,7 @@ function App() {
         password: authForm.password,
       });
       setUser(data.user);
+      setAssistantMessages([{ role: "assistant", content: "Hi! I can help you check your workflows or prepare a paused draft. What would you like to do?" }]);
       setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
       setAuthMode("login");
       setApiStatus("ready");
@@ -334,6 +340,7 @@ function App() {
       setApiStatus("offline");
     } finally {
       setUser(null);
+      setAssistantMessages([{ role: "assistant", content: "Hi! I can help you check your workflows or prepare a paused draft. What would you like to do?" }]);
       setWorkflows([]);
       setWorkspaces([]);
       setActiveWorkspace(null);
@@ -628,6 +635,29 @@ function App() {
     }
   }
 
+  async function sendAssistantMessage(event) {
+    event?.preventDefault();
+    const content = assistantInput.trim();
+    if (!content || assistantBusy) return;
+    const previousMessages = assistantMessages;
+    setAssistantInput("");
+    setAssistantMessages((items) => [...items, { role: "user", content }]);
+    setAssistantBusy(true);
+    try {
+      const { data } = await api.post("/agent/chat", {
+        message: content,
+        history: previousMessages.filter((item) => item.role === "user" || item.role === "assistant").slice(-12).map(({ role, content: text }) => ({ role, content: text })),
+        workspaceId: activeWorkspace?.id,
+      });
+      if (data.createdWorkflow && String(data.createdWorkflow.workspace) === String(activeWorkspace?.id)) {
+        setWorkflows((items) => [data.createdWorkflow, ...items.filter((item) => item._id !== data.createdWorkflow._id)]);
+      }
+      setAssistantMessages((items) => [...items, { role: "assistant", content: data.reply, workflow: data.createdWorkflow || null }]);
+    } catch (requestError) {
+      setAssistantMessages((items) => [...items, { role: "assistant", content: friendlyError(requestError) }]);
+    } finally { setAssistantBusy(false); }
+  }
+
   async function deleteWorkflow() {
     if (!workflowPendingDelete) return;
     setError("");
@@ -701,6 +731,7 @@ function App() {
         <div className="nav-label">WORKSPACE</div>
         <nav className="main-nav" aria-label="Main navigation">
           <button className={`nav-item ${activePage === "workflows" ? "active" : ""}`} onClick={() => setActivePage("workflows")}><WorkflowIcon size={17} /> Workflows <span className="nav-count">{workflows.length}</span></button>
+          <button className={`nav-item ${activePage === "assistant" ? "active" : ""}`} onClick={() => setActivePage("assistant")}><Bot size={17} /> Workflow Assistant</button>
           {activeWorkspace?.isOwner && <button className={`nav-item ${activePage === "create" ? "active" : ""}`} onClick={openCreate}><Plus size={17} /> Create Workflow</button>}
         </nav>
         <div className="sidebar-bottom">
@@ -720,7 +751,7 @@ function App() {
 
       <main className="main-area" id="top">
         <header className="topbar">
-          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activePage === "create" ? (editing ? "Edit Workflow" : "Create Workflow") : "Workflows"}</strong></div>
+          <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activePage === "create" ? (editing ? "Edit Workflow" : "Create Workflow") : activePage === "assistant" ? "Workflow Assistant" : "Workflows"}</strong></div>
           <div className="topbar-right">
             <span className={`connection-indicator connection-${apiStatus}`}><span />{apiStatus === "checking" ? "Connecting..." : apiStatus === "offline" ? "API unavailable" : "API connected"}</span>
             <button className="notification-button" onClick={openNotifications} aria-label={`${incomingInvitations.length} pending invitations. Open notifications`} title="Notifications"><Bell size={17} />{incomingInvitations.length > 0 && <span>{incomingInvitations.length}</span>}</button>
@@ -797,6 +828,19 @@ function App() {
           </section>
           <footer className="page-footer"><span>Made for smoother workdays.</span><span><Sparkles size={14} />A little more flow, every day.</span></footer>
           </>}
+
+          {activePage === "assistant" && <section className="assistant-page">
+            <div className="page-heading assistant-page-heading"><div><div className="eyebrow"><span className="eyebrow-dot" />WORKSPACE HELPER</div><h1>Workflow Assistant</h1><p className="page-subtitle">Ask about workflows or describe a draft to prepare for review.</p></div></div>
+            <div className="assistant-panel">
+              <div className="assistant-notice"><Bot size={16} /><span>Drafts are saved paused. Review and activate them yourself in the workflow editor.</span></div>
+              <div className="assistant-conversation" aria-live="polite">
+                {assistantMessages.map((item, index) => <article className={`assistant-message assistant-message-${item.role}`} key={`${index}-${item.role}`}><div className="assistant-message-avatar">{item.role === "assistant" ? <Bot size={15} /> : profileInitial}</div><div className="assistant-message-body"><div className="assistant-message-label">{item.role === "assistant" ? "Workflow Assistant" : "You"}</div><p>{item.content}</p>{item.workflow && <button className="secondary-button assistant-review-button" onClick={() => openEdit(item.workflow)}>Review paused draft</button>}</div></article>)}
+                {assistantBusy && <article className="assistant-message assistant-message-assistant"><div className="assistant-message-avatar"><Bot size={15} /></div><div className="assistant-message-body"><div className="assistant-message-label">Workflow Assistant</div><p>Thinking…</p></div></article>}
+              </div>
+              <form className="assistant-composer" onSubmit={sendAssistantMessage}><textarea aria-label="Message Workflow Assistant" rows={2} maxLength={2000} placeholder="Ask about your workflows or describe a draft…" value={assistantInput} onChange={(event) => setAssistantInput(event.target.value)} /><button className="primary-button" disabled={assistantBusy || !assistantInput.trim()}>{assistantBusy ? "Sending…" : "Send"}</button></form>
+              <div className="assistant-examples"><span>Try:</span><button type="button" onClick={() => setAssistantInput("Show me my workflows and their status")}>Show my workflow status</button><button type="button" onClick={() => setAssistantInput("Prepare a paused weekly email reminder draft")}>Prepare a weekly reminder draft</button></div>
+            </div>
+          </section>}
 
           {activePage === "create" && <section className="create-page">
             <section className="page-heading create-page-heading">

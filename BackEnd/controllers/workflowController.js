@@ -346,4 +346,4 @@ async function markCallOpened(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { createWorkflow, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, getWorkflowHistory, getReadyCalls, markCallOpened };
+module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, getWorkflowHistory, getReadyCalls, markCallOpened };
