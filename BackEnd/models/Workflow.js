@@ -3,17 +3,25 @@ const mongoose = require("mongoose");
 const workflowActionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["email", "call"],
+    enum: ["email", "call", "ai"],
     required: true,
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
   recipientPhone: { type: String, trim: true, default: "" },
   subject: { type: String, trim: true, maxlength: 160, default: "" },
   message: { type: String, trim: true, maxlength: 1000, default: "" },
+  aiMode: {
+    type: String,
+    enum: ["summarize", "action_items", "custom"],
+    default: "summarize",
+  },
+  aiPrompt: { type: String, trim: true, maxlength: 1000, default: "" },
+  aiInput: { type: String, trim: true, maxlength: 15000, default: "" },
+  lastOutput: { type: String, default: "" },
   lastAttemptedFor: { type: Date, default: null },
   executionStatus: {
     type: String,
-    enum: ["Pending", "Processing", "Ready", "Opened", "Sent", "Failed"],
+    enum: ["Pending", "Processing", "Ready", "Opened", "Sent", "Completed", "Failed"],
     default: "Pending",
   },
   executionError: { type: String, default: "" },
@@ -76,6 +84,14 @@ const workflowSchema = new mongoose.Schema(
     actions: {
       type: [workflowActionSchema],
       default: [],
+    },
+    visualGraph: {
+      nodes: { type: [mongoose.Schema.Types.Mixed], default: [] },
+      edges: { type: [mongoose.Schema.Types.Mixed], default: [] },
+    },
+    lastRunAt: {
+      type: Date,
+      default: null,
     },
   },
   { timestamps: true }

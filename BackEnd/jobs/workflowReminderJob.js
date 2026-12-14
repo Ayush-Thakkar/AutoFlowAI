@@ -1,53 +1,8 @@
 const Workflow = require("../models/Workflow");
-const ExecutionHistory = require("../models/ExecutionHistory");
-const { isEmailConfigured, sendWorkflowReminder, sendEmailAction } = require("../services/emailService");
+const { isEmailConfigured } = require("../services/emailService");
+const { executeWorkflow } = require("../services/workflowExecutionService");
 
 let checkInProgress = false;
-
-function sameInstant(first, second) {
-  return first && second && new Date(first).getTime() === new Date(second).getTime();
-}
-
-async function runAction(workflow, action) {
-  if (sameInstant(action.lastAttemptedFor, workflow.triggerAt)) return;
-
-  action.lastAttemptedFor = workflow.triggerAt;
-  action.executionStatus = action.type === "call" ? "Ready" : "Processing";
-  action.executionError = "";
-  await workflow.save();
-
-  // The local Windows companion watches for Ready actions and opens the
-  // tel: handler on the user's computer. The server never places the call.
-  if (action.type === "call") {
-    await ExecutionHistory.create({
-      workflow: workflow._id, owner: workflow.owner, workspace: workflow.workspace,
-      actionId: action._id, actionType: "call", recipient: action.recipientPhone,
-      status: "Ready", scheduledFor: workflow.triggerAt,
-    });
-    return;
-  }
-
-  try {
-    if (action.type === "email") {
-      if (!isEmailConfigured()) throw new Error("Email is not configured. Add the SMTP settings to the backend environment.");
-      await sendEmailAction(action, workflow);
-    }
-
-    action.executionStatus = "Sent";
-  } catch (error) {
-    action.executionStatus = "Failed";
-    action.executionError = error.message;
-    console.error(`Could not run ${action.type} action for "${workflow.name}": ${error.message}`);
-  }
-
-  await workflow.save();
-  await ExecutionHistory.create({
-    workflow: workflow._id, owner: workflow.owner, workspace: workflow.workspace,
-    actionId: action._id, actionType: "email", recipient: action.recipientEmail,
-    status: action.executionStatus, scheduledFor: workflow.triggerAt,
-    error: action.executionError,
-  });
-}
 
 function getLocalParts(date, timeZone) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -85,23 +40,7 @@ function nextOccurrence(triggerAt, recurrence, timeZone, recurrenceDayOfMonth) {
 }
 
 async function processWorkflow(workflow) {
-  if (workflow.actions?.length) {
-    for (const action of workflow.actions) {
-      await runAction(workflow, action);
-    }
-  } else if (workflow.notificationEmail && !workflow.emailSentAt && isEmailConfigured()) {
-    // Compatibility for email reminders saved before actions were introduced.
-    try {
-      await sendWorkflowReminder(workflow);
-      workflow.emailSentAt = new Date();
-      await workflow.save();
-      await ExecutionHistory.create({ workflow: workflow._id, owner: workflow.owner, workspace: workflow.workspace, actionType: "email", recipient: workflow.notificationEmail, status: "Sent", scheduledFor: workflow.triggerAt });
-      console.log(`Sent legacy reminder email for workflow "${workflow.name}"`);
-    } catch (error) {
-      await ExecutionHistory.create({ workflow: workflow._id, owner: workflow.owner, workspace: workflow.workspace, actionType: "email", recipient: workflow.notificationEmail, status: "Failed", scheduledFor: workflow.triggerAt, error: error.message });
-      console.error(`Could not send legacy reminder for "${workflow.name}": ${error.message}`);
-    }
-  }
+  await executeWorkflow(workflow, { triggerType: "scheduled", runAt: workflow.triggerAt });
 
   if (["daily", "weekly", "monthly"].includes(workflow.recurrence)) {
     let next = nextOccurrence(workflow.triggerAt, workflow.recurrence, workflow.timeZone, workflow.recurrenceDayOfMonth);

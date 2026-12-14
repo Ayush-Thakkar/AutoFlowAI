@@ -120,13 +120,16 @@ The React frontend is in the sibling `FrontEnd/` folder. Start it in a second te
 
 # Workflow Assistant
 
-The Workflow Assistant uses the OpenAI Agents SDK from the authenticated backend. Add an API key to `BackEnd/.env` (never the React `.env`):
+The authenticated `POST /api/agent/chat` endpoint can list workflows the user can access, read recent run history, and save drafts in the user's own selected workspace. It cannot activate workflows or execute email/call actions. Drafts are always stored with `Paused` status for the user to review.
+
+The backend supports OpenRouter using the Agents SDK's OpenAI-compatible Chat Completions provider. Set these values in `BackEnd/.env` (never in the React `.env`):
 
 ```env
-OPENAI_API_KEY=your_api_key
-OPENAI_AGENT_MODEL=gpt-4.1-mini
+AGENT_PROVIDER=openrouter
+OPENROUTER_API_KEY=your_openrouter_key
+AGENT_BASE_URL=https://openrouter.ai/api/v1
+AGENT_MODEL=openrouter/free
+OPENAI_AGENTS_DISABLE_TRACING=1
 ```
 
-Restart the backend after updating the environment. API usage is billed through the OpenAI API Platform separately from a ChatGPT subscription. Without the key, the rest of AutoFlowAI continues to work and the assistant reports that it is not configured.
-
-The authenticated `POST /api/agent/chat` endpoint can list workflows the user can access, read recent run history, and save drafts in the user's own selected workspace. It does not have tools to activate workflows or execute email/call actions. Drafts are always stored with `Paused` status for the user to review.
+The `openrouter/free` router selects an available free model that supports the request's required features, including tools where available; free models can be rate-limited or change availability. You can instead set `AGENT_MODEL` to an OpenRouter model ID that supports tool calling. Restart the backend after changing `.env`. The OpenAI provider remains available by setting `AGENT_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_AGENT_MODEL`.

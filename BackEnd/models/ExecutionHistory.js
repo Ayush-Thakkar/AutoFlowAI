@@ -5,11 +5,13 @@ const executionHistorySchema = new mongoose.Schema({
   owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
   workspace: { type: mongoose.Schema.Types.ObjectId, ref: "Workspace", default: null },
   actionId: { type: mongoose.Schema.Types.ObjectId, default: null },
-  actionType: { type: String, enum: ["email", "call"], required: true },
+  actionType: { type: String, enum: ["email", "call", "ai"], required: true },
+  triggerType: { type: String, enum: ["scheduled", "manual"], default: "scheduled" },
   recipient: { type: String, default: "" },
-  status: { type: String, enum: ["Sent", "Failed", "Ready", "Opened", "Cancelled"], required: true },
+  status: { type: String, enum: ["Sent", "Completed", "Failed", "Ready", "Opened", "Cancelled"], required: true },
   scheduledFor: { type: Date, required: true },
   attemptedAt: { type: Date, default: Date.now },
+  output: { type: String, default: "" },
   error: { type: String, default: "" },
 }, { timestamps: true });
 

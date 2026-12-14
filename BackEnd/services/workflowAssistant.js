@@ -12,14 +12,29 @@ function httpError(status, message) {
 }
 
 async function chatWithWorkflowAssistant({ userId, message, history, workspaceId }) {
-  if (!process.env.OPENAI_API_KEY) {
-    throw httpError(503, "Workflow Assistant is not configured yet. Add OPENAI_API_KEY to BackEnd/.env and restart the backend.");
-  }
-
-  const [{ Agent, run, tool }, { z }] = await Promise.all([
+  const providerName = (process.env.AGENT_PROVIDER || "openai").trim().toLowerCase();
+  const [{ Agent, run, tool, OpenAIProvider }, { z }] = await Promise.all([
     import("@openai/agents"),
     import("zod"),
   ]);
+  let model = process.env.OPENAI_AGENT_MODEL || "gpt-4.1-mini";
+  if (providerName === "openrouter") {
+    if (!process.env.OPENROUTER_API_KEY) {
+      throw httpError(503, "Workflow Assistant is not configured yet. Add OPENROUTER_API_KEY to BackEnd/.env and restart the backend.");
+    }
+    const provider = new OpenAIProvider({
+      apiKey: process.env.OPENROUTER_API_KEY,
+      baseURL: process.env.AGENT_BASE_URL || "https://openrouter.ai/api/v1",
+      useResponses: false,
+    });
+    model = await provider.getModel(process.env.AGENT_MODEL || "openrouter/free");
+  } else if (providerName === "openai") {
+    if (!process.env.OPENAI_API_KEY) {
+      throw httpError(503, "Workflow Assistant is not configured yet. Set AGENT_PROVIDER=openrouter with OPENROUTER_API_KEY, or configure OPENAI_API_KEY.");
+    }
+  } else {
+    throw httpError(500, `Unsupported AGENT_PROVIDER '${providerName}'. Use 'openrouter' or 'openai'.`);
+  }
   const sharedOwners = await getSharedOwners(userId);
   const accessibleOwnerIds = [userId, ...sharedOwners.map(({ owner }) => owner._id)];
   let selectedWorkspace = null;
@@ -97,14 +112,14 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         workspace: selectedWorkspace._id,
         status: "Paused",
       });
-      createdWorkflow = workflow.toObject();
+      createdWorkflow = { ...workflow.toObject(), accessRole: "owner" };
       return JSON.stringify({ id: String(workflow._id), name: workflow.name, status: workflow.status, message: "Saved paused for the user to review. It has not been scheduled or run." });
     },
   });
 
   const agent = new Agent({
     name: "AutoFlowAI Workflow Assistant",
-    model: process.env.OPENAI_AGENT_MODEL || "gpt-4.1-mini",
+    model,
     instructions: `You are AutoFlowAI's workflow assistant. Help the signed-in user understand workflows, categories, schedules, and recent run history. Use tools for account data; never guess facts about their workflows. You may save a draft only when the user clearly asks to create one and all required details have been confirmed. Drafts always remain Paused. Never claim a draft is active, never activate a workflow, never trigger email or phone actions, and never ask for passwords, API keys, or other credentials. For email actions require a recipient, subject, and message. For call actions require a phone number in international format. If a workspace is shared/read-only, explain that drafts can only be saved in a workspace the user owns. Keep replies concise and ask one follow-up question at a time. Current workspace: ${selectedWorkspace?.name || "not selected"}.`,
     tools: [listWorkflows, readWorkflowHistory, draftWorkflow],
   });
@@ -114,7 +129,11 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     content: [{ type: role === "assistant" ? "output_text" : "input_text", text: content }],
     ...(role === "assistant" ? { status: "completed" } : {}),
   }));
-  const result = await run(agent, input, { maxTurns: 6, toolExecution: { maxFunctionToolConcurrency: 1 } });
+  const result = await run(agent, input, {
+    maxTurns: 6,
+    toolExecution: { maxFunctionToolConcurrency: 1 },
+    tracingDisabled: providerName === "openrouter" || process.env.OPENAI_AGENTS_DISABLE_TRACING === "1",
+  });
   return { reply: String(result.finalOutput || "I couldn't prepare a response. Please try again."), createdWorkflow };
 }
 

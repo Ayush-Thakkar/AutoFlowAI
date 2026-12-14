@@ -11,6 +11,7 @@ router.post("/calls/:runId/opened", workflowController.markCallOpened);
 router.post("/", workflowController.createWorkflow);
 router.get("/", workflowController.getWorkflows);
 router.get("/:id/history", workflowController.getWorkflowHistory);
+router.post("/:id/run", workflowController.runWorkflowNow);
 router.post("/:id/duplicate", workflowController.duplicateWorkflow);
 router.get("/:id", workflowController.getWorkflow);
 router.patch("/:id/workspace", workflowController.moveWorkflow);
