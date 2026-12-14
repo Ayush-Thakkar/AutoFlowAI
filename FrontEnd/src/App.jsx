@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import logo from "../Logo.png";
+import WorkflowCanvas from "./components/WorkflowCanvas.jsx";
+import { buildGraphFromForm, extractOrderedActions } from "./utils/workflowGraph.js";
 import {
   Activity,
   ArrowDownUp,
@@ -11,10 +13,12 @@ import {
   CircleHelp,
   Clock3,
   Command,
+  Copy,
   LogOut,
   Mail,
   MoreHorizontal,
   Moon,
+  Play,
   Plus,
   Phone,
   Search,
@@ -32,7 +36,7 @@ const api = axios.create({
 });
 
 const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [] };
+const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [], visualGraph: { nodes: [], edges: [] } };
 
 function friendlyError(error) {
   return error.response?.data?.message || "Could not reach the backend. Check that the API and MongoDB are running.";
@@ -100,6 +104,13 @@ function App() {
   const [invitationLoading, setInvitationLoading] = useState(false);
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(emptyForm);
+  const [builderMode, setBuilderMode] = useState("visual");
+  const [canvasNodes, setCanvasNodes] = useState([]);
+  const [canvasEdges, setCanvasEdges] = useState([]);
+  const [selectedNodeId, setSelectedNodeId] = useState("trigger");
+  const [runningWorkflowId, setRunningWorkflowId] = useState(null);
+  const [runResult, setRunResult] = useState(null);
+  const [copiedOutput, setCopiedOutput] = useState(false);
   const [saving, setSaving] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") || "light");
 
@@ -139,7 +150,9 @@ function App() {
         setWorkflows([]);
       }
       setError(friendlyError(requestError));
-      setApiStatus("offline");
+      if (!requestError.response || requestError.response.status >= 500) {
+        setApiStatus("offline");
+      }
     } finally {
       setLoading(false);
     }
@@ -510,6 +523,11 @@ function App() {
     }
     setEditing(null);
     setForm(emptyForm);
+    const initialGraph = buildGraphFromForm(emptyForm);
+    setCanvasNodes(initialGraph.nodes);
+    setCanvasEdges(initialGraph.edges);
+    setSelectedNodeId("trigger");
+    setBuilderMode("visual");
     setError("");
     setActivePage("create");
   }
@@ -518,16 +536,18 @@ function App() {
     setError("");
     setEditing(workflow);
     const existingActions = workflow.actions?.length
-      ? workflow.actions.map(({ type, recipientEmail, recipientPhone, subject, message }) => ({
+      ? workflow.actions.map(({ type, recipientEmail, recipientPhone, subject, message, aiMode, aiPrompt, aiInput }) => ({
         clientKey: crypto.randomUUID(), type, recipientEmail: recipientEmail || "",
         recipientPhone: recipientPhone || "", subject: subject || "", message: message || "",
+        aiMode: aiMode || "summarize", aiPrompt: aiPrompt || "", aiInput: aiInput || "",
       }))
       : workflow.notificationEmail ? [{
         clientKey: crypto.randomUUID(), type: "email", recipientEmail: workflow.notificationEmail,
         recipientPhone: "", subject: `AutoFlowAI reminder: ${workflow.name}`,
         message: workflow.description || `Your workflow ${workflow.name} is due.`,
+        aiMode: "summarize", aiPrompt: "", aiInput: "",
       }] : [];
-    setForm({
+    const nextForm = {
       name: workflow.name,
       description: workflow.description || "",
       category: workflow.category || "General",
@@ -537,7 +557,14 @@ function App() {
       recurrence: workflow.recurrence || "once",
       timeZone: workflow.timeZone || browserTimeZone,
       actions: existingActions,
-    });
+      visualGraph: workflow.visualGraph || { nodes: [], edges: [] },
+    };
+    setForm(nextForm);
+    const initialGraph = buildGraphFromForm(nextForm);
+    setCanvasNodes(initialGraph.nodes);
+    setCanvasEdges(initialGraph.edges);
+    setSelectedNodeId("trigger");
+    setBuilderMode("visual");
     setActivePage("create");
   }
 
@@ -547,9 +574,36 @@ function App() {
       const destination = activeWorkspace.isOwner ? activeWorkspace.id : workspaces.find((workspace) => workspace.isOwner)?.id;
       if (!destination) throw new Error("Create a personal workspace before copying this workflow.");
       const { data } = await api.post(`/workflows/${workflow._id}/duplicate`, { workspaceId: destination });
-      setWorkflows((items) => [data, ...items]);
+      if (destination === activeWorkspace.id) {
+        setWorkflows((items) => [data, ...items]);
+      } else {
+        await loadWorkspaces(destination);
+      }
       openEdit(data);
     } catch (requestError) { setError(friendlyError(requestError)); }
+  }
+
+  async function runWorkflowNow(workflow) {
+    if (runningWorkflowId) return;
+    setError("");
+    setRunningWorkflowId(workflow._id);
+    try {
+      const { data } = await api.post(`/workflows/${workflow._id}/run`);
+      if (data.workflow) {
+        setWorkflows((items) => items.map((item) => item._id === data.workflow._id ? data.workflow : item));
+      }
+      setCopiedOutput(false);
+      setRunResult({
+        workflowName: workflow.name,
+        message: data.message,
+        results: data.results || [],
+        summaryOutput: data.summaryOutput || "",
+      });
+    } catch (requestError) {
+      setError(friendlyError(requestError));
+    } finally {
+      setRunningWorkflowId(null);
+    }
   }
 
   async function openWorkflowHistory(workflow) {
@@ -575,13 +629,53 @@ function App() {
     finally { setWorkspaceActionSaving(false); }
   }
 
+  function handleCanvasChange(nextNodes, nextEdges) {
+    setCanvasNodes(nextNodes);
+    setCanvasEdges(nextEdges);
+    const orderedActions = extractOrderedActions(nextNodes, nextEdges);
+    const serializedGraph = {
+      nodes: nextNodes.map(({ id, type, position, data }) => ({
+        id,
+        type,
+        position,
+        data: id === "trigger"
+          ? { triggerAt: form.triggerAt, recurrence: form.recurrence, timeZone: form.timeZone }
+          : {
+            actionType: data.actionType,
+            recipientEmail: data.recipientEmail || "",
+            recipientPhone: data.recipientPhone || "",
+            subject: data.subject || "",
+            message: data.message || "",
+            aiMode: data.aiMode || "summarize",
+            aiPrompt: data.aiPrompt || "",
+            aiInput: data.aiInput || "",
+          },
+      })),
+      edges: nextEdges.map(({ id, source, target }) => ({ id, source, target })),
+    };
+    setForm((current) => ({ ...current, actions: orderedActions, visualGraph: serializedGraph }));
+  }
+
+  function switchBuilderMode(nextMode) {
+    if (nextMode === builderMode) return;
+    if (nextMode === "visual") {
+      const rebuilt = buildGraphFromForm(form);
+      setCanvasNodes(rebuilt.nodes);
+      setCanvasEdges(rebuilt.edges);
+      setSelectedNodeId("trigger");
+    }
+    setBuilderMode(nextMode);
+  }
+
   function addAction(type) {
     setForm((current) => ({
       ...current,
+      visualGraph: { nodes: [], edges: [] },
       actions: [...current.actions, {
         clientKey: crypto.randomUUID(), type,
         recipientEmail: "", recipientPhone: "", subject: "",
         message: type === "call" ? `This is a reminder about ${current.name || "your workflow"}.` : "",
+        aiMode: "summarize", aiPrompt: "", aiInput: "",
       }],
     }));
   }
@@ -589,18 +683,47 @@ function App() {
   function updateAction(clientKey, changes) {
     setForm((current) => ({
       ...current,
+      visualGraph: { nodes: [], edges: [] },
       actions: current.actions.map((action) => action.clientKey === clientKey ? { ...action, ...changes } : action),
     }));
   }
 
   function removeAction(clientKey) {
-    setForm((current) => ({ ...current, actions: current.actions.filter((action) => action.clientKey !== clientKey) }));
+    setForm((current) => ({
+      ...current,
+      visualGraph: { nodes: [], edges: [] },
+      actions: current.actions.filter((action) => action.clientKey !== clientKey),
+    }));
   }
 
   async function saveWorkflow(event) {
     event.preventDefault();
-    setSaving(true);
     setError("");
+    if (form.recurrence !== "once" && !form.triggerAt) {
+      setError("Set a start run time when using a repeat schedule.");
+      return;
+    }
+    for (const action of form.actions) {
+      if (action.type === "email") {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((action.recipientEmail || "").trim())) {
+          setError("Enter a valid recipient email for every Email step.");
+          return;
+        }
+        if (!(action.message || "").trim()) {
+          setError("Add a message for every Email step.");
+          return;
+        }
+      }
+      if (action.type === "call" && !/^\+[1-9]\d{7,14}$/.test((action.recipientPhone || "").trim())) {
+        setError("Enter an international phone number (e.g. +14155552671) for every Call step.");
+        return;
+      }
+      if (action.type === "ai" && !(action.aiInput || "").trim() && !(action.aiPrompt || "").trim()) {
+        setError("Add text to summarize or a prompt for every AI Summarize step.");
+        return;
+      }
+    }
+    setSaving(true);
     try {
       const workflowInput = {
         ...form,
@@ -783,7 +906,7 @@ function App() {
           <section className="workflow-section" id="workflows">
             <div className="section-heading">
               <div><h2>My Workflows <span className="section-count">{workflows.length}</span></h2><p>Keep your everyday processes organized in one place.</p></div>
-              <button className="secondary-button" onClick={loadWorkflows}><ArrowDownUp size={15} />Refresh</button>
+              <button className="secondary-button" onClick={() => loadWorkflows()}><ArrowDownUp size={15} />Refresh</button>
             </div>
             <div className="list-toolbar">
               <label className="search-box"><Search size={16} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search workflows..." /></label>
@@ -805,13 +928,13 @@ function App() {
                           <strong>{workflow.name}</strong>
                           <span>{workflow.description || "No description added"}</span>
                           <span className="workflow-labels"><small className="category-badge">{workflow.category || "General"}</small>{(workflow.tags || []).map((tag) => <small className="workflow-tag" key={tag}>{tag}</small>)}</span>
-                          {workflow.triggerAt && <small className="reminder-note">{workflow.recurrence && workflow.recurrence !== "once" ? `Repeats ${workflow.recurrence} · next run` : workflow.actions?.some((action) => action.type === "call") ? "Actions scheduled" : "Email reminder"} {formatDateTime(workflow.triggerAt)}</small>}
-                          {workflow.actions?.length > 0 && <span className="workflow-action-tags">{workflow.actions.map((action) => <span className="workflow-action-item" key={action._id}><small className={`action-tag action-tag-${action.type}`}>{action.type === "email" ? <Mail size={11} /> : <Phone size={11} />}{action.type === "email" ? "Email" : "Call"}{action.executionStatus && action.executionStatus !== "Pending" ? ` · ${action.type === "call" && action.executionStatus === "Ready" ? "Ready" : action.executionStatus}` : ""}</small></span>)}</span>}
+                          {workflow.triggerAt ? <small className="reminder-note">{workflow.recurrence && workflow.recurrence !== "once" ? `Repeats ${workflow.recurrence} · next run` : workflow.actions?.some((action) => action.type === "call") ? "Actions scheduled" : "Scheduled"} {formatDateTime(workflow.triggerAt)}</small> : workflow.actions?.length > 0 ? <small className="reminder-note">Manual run workflow{workflow.lastRunAt ? ` · last ran ${formatDateTime(workflow.lastRunAt)}` : ""}</small> : null}
+                          {workflow.actions?.length > 0 && <span className="workflow-action-tags">{workflow.actions.map((action, index) => <span className="workflow-action-item" key={action._id || index}><small className={`action-tag action-tag-${action.type}`}>{action.type === "email" ? <Mail size={11} /> : action.type === "call" ? <Phone size={11} /> : <Sparkles size={11} />}{action.type === "email" ? "Email" : action.type === "call" ? "Call" : "AI"}{action.executionStatus && action.executionStatus !== "Pending" ? ` · ${action.type === "call" && action.executionStatus === "Ready" ? "Ready" : action.executionStatus}` : ""}</small></span>)}</span>}
                         </div>
                       </div>
                       <div><span className={`status-pill ${workflow.status === "Active" ? "status-active" : "status-paused"}`}><i />{workflow.status}</span></div>
                       <div className="updated-cell">{formatDate(workflow.updatedAt)}</div>
-                      <div className="row-actions">{workflow.accessRole !== "member" && <button onClick={() => openEdit(workflow)} className="row-action">Edit</button>}{workflow.accessRole !== "member" && <button onClick={() => { setError(""); setWorkflowPendingDelete(workflow); }} className="row-action delete-action">Delete</button>}<details className="row-more"><summary className="row-action more-actions-button" aria-label="More workflow actions" title="More actions"><MoreHorizontal size={16} /></summary><div className="row-more-menu"><button onClick={(event) => { event.currentTarget.closest("details").open = false; openWorkflowHistory(workflow); }}>Run history</button>{workflow.accessRole !== "member" && <button onClick={(event) => { event.currentTarget.closest("details").open = false; duplicateWorkflow(workflow); }}>Duplicate</button>}{workflow.accessRole === "owner" && ownedWorkspaceCount > 1 && <button onClick={(event) => { event.currentTarget.closest("details").open = false; openMoveWorkflow(workflow); }}>Move to workspace</button>}</div></details></div>
+                      <div className="row-actions">{workflow.accessRole !== "member" && (workflow.actions?.length > 0 || workflow.notificationEmail) && <button onClick={() => runWorkflowNow(workflow)} disabled={runningWorkflowId === workflow._id} className="row-action run-now-action"><Play size={11} />{runningWorkflowId === workflow._id ? "Running…" : "Run now"}</button>}{workflow.accessRole !== "member" && <button onClick={() => openEdit(workflow)} className="row-action">Edit</button>}{workflow.accessRole !== "member" && <button onClick={() => { setError(""); setWorkflowPendingDelete(workflow); }} className="row-action delete-action">Delete</button>}<details className="row-more"><summary className="row-action more-actions-button" aria-label="More workflow actions" title="More actions"><MoreHorizontal size={16} /></summary><div className="row-more-menu"><button onClick={(event) => { event.currentTarget.closest("details").open = false; openWorkflowHistory(workflow); }}>Run history</button>{workflow.accessRole !== "member" && <button onClick={(event) => { event.currentTarget.closest("details").open = false; duplicateWorkflow(workflow); }}>Duplicate</button>}{workflow.accessRole === "owner" && ownedWorkspaceCount > 1 && <button onClick={(event) => { event.currentTarget.closest("details").open = false; openMoveWorkflow(workflow); }}>Move to workspace</button>}</div></details></div>
                     </article>
                   ))}
                 </div>
@@ -842,53 +965,76 @@ function App() {
             </div>
           </section>}
 
-          {activePage === "create" && <section className="create-page">
+          {activePage === "create" && <section className={`create-page ${builderMode === "visual" ? "create-page-visual" : ""}`}>
             <section className="page-heading create-page-heading">
-              <div><div className="eyebrow"><span className="eyebrow-dot" />WORKFLOW BUILDER</div><h1>{editing ? "Edit workflow" : "Create workflow"}</h1><p className="page-subtitle">Set up the workflow and choose the actions it should perform.</p></div>
+              <div><div className="eyebrow"><span className="eyebrow-dot" />WORKFLOW BUILDER</div><h1>{editing ? "Edit workflow" : "Create workflow"}</h1><p className="page-subtitle">Build visually by dragging steps onto the canvas, or switch to Form View.</p></div>
+              <div className="builder-mode-switch" role="group" aria-label="Builder mode">
+                <button type="button" className={builderMode === "visual" ? "selected" : ""} onClick={() => switchBuilderMode("visual")}>Visual Canvas</button>
+                <button type="button" className={builderMode === "form" ? "selected" : ""} onClick={() => switchBuilderMode("form")}>Form View</button>
+              </div>
             </section>
             <form className="workflow-editor" onSubmit={saveWorkflow}>
               <div className="editor-fields">
                 <label className="form-label">Workflow name <span>*</span><input autoFocus maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Enter Workflow Name" /></label>
-                <label className="form-label">Description <small>OPTIONAL</small><textarea maxLength={500} rows={3} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="About the workflow" /></label>
+                <label className="form-label">Description <small>OPTIONAL</small><textarea maxLength={500} rows={2} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="About the workflow" /></label>
                 <label className="form-label">Category<input maxLength={50} list="workflow-category-options" value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} placeholder="General" /><datalist id="workflow-category-options"><option value="General" /><option value="Personal" /><option value="Study" /><option value="Work" /><option value="Follow-up" /></datalist></label>
                 <label className="form-label">Tags <small>OPTIONAL · COMMA SEPARATED</small><input maxLength={309} value={form.tagsText} onChange={(event) => setForm({ ...form, tagsText: event.target.value })} placeholder="study, report, follow-up" /><small className="field-hint">Use up to 10 tags. Separate each tag with a comma.</small></label>
                 <label className="form-label">Status<select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}><option>Active</option><option>Paused</option></select></label>
               </div>
-              <div className="schedule-fields">
-                <span className="reminder-heading">Run schedule</span>
-                <p>Choose when this workflow should run. Any actions below will run at this time.</p>
-                <label className="form-label">Run at<input type="datetime-local" value={form.triggerAt} required={form.actions.length > 0 || form.recurrence !== "once"} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
-                <label className="form-label">Repeat<select value={form.recurrence} onChange={(event) => setForm({ ...form, recurrence: event.target.value })}><option value="once">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select></label>
-                <p className="timezone-note">Schedule timezone: <strong>{form.timeZone}</strong> (your browser’s timezone)</p>
-              </div>
-              <section className="actions-builder" aria-label="Workflow actions">
-                <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Email and call are separate actions; add either one or both to this workflow.</p></div><span>{form.actions.length} added</span></div>
-                {form.actions.length > 0 && <div className="action-cards">
-                  {form.actions.map((action) => (
-                    <article className={`action-card action-card-${action.type}`} key={action.clientKey}>
-                      <div className="action-card-heading">
-                        <span className={`action-card-icon action-card-icon-${action.type}`}>{action.type === "email" ? <Mail size={16} /> : <Phone size={16} />}</span>
-                        <div><strong>{action.type === "email" ? "Email" : "Phone call"}</strong><small>{action.type === "email" ? "Email functionality" : "Call functionality"}</small></div>
-                        <button type="button" className="remove-action" onClick={() => removeAction(action.clientKey)} aria-label={`Remove ${action.type} action`} title="Remove action"><Trash2 size={15} /></button>
-                      </div>
-                      {action.type === "email" ? <>
-                        <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
-                        <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
-                        <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message" /></label>
-                      </> : <>
-                        <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
-                        <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
-                        <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
-                      </>}
-                    </article>
-                  ))}
-                </div>}
-                {form.actions.length === 0 && <p className="no-actions-hint">Add an email action, a call action, or both.</p>}
-                <div className="add-action-buttons">
-                  <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add email</button>
-                  <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add call</button>
-                </div>
-              </section>
+              {builderMode === "visual" ? (
+                <WorkflowCanvas
+                  nodes={canvasNodes}
+                  edges={canvasEdges}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={setSelectedNodeId}
+                  onGraphChange={handleCanvasChange}
+                  form={form}
+                  onFormMetaChange={(changes) => setForm((current) => ({ ...current, ...changes }))}
+                />
+              ) : (
+                <>
+                  <div className="schedule-fields">
+                    <span className="reminder-heading">Run schedule</span>
+                    <p>Leave Run at blank to run this workflow manually with Run now, or set a date and time.</p>
+                    <label className="form-label">Run at <small>OPTIONAL</small><input type="datetime-local" value={form.triggerAt} required={form.recurrence !== "once"} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
+                    <label className="form-label">Repeat<select value={form.recurrence} onChange={(event) => setForm({ ...form, recurrence: event.target.value })}><option value="once">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select></label>
+                    <p className="timezone-note">Schedule timezone: <strong>{form.timeZone}</strong> (your browser’s timezone)</p>
+                  </div>
+                  <section className="actions-builder" aria-label="Workflow actions">
+                    <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Combine AI Summarize, Email, and Phone Call steps in sequence.</p></div><span>{form.actions.length} added</span></div>
+                    {form.actions.length > 0 && <div className="action-cards">
+                      {form.actions.map((action) => (
+                        <article className={`action-card action-card-${action.type}`} key={action.clientKey}>
+                          <div className="action-card-heading">
+                            <span className={`action-card-icon action-card-icon-${action.type}`}>{action.type === "email" ? <Mail size={16} /> : action.type === "call" ? <Phone size={16} /> : <Sparkles size={16} />}</span>
+                            <div><strong>{action.type === "email" ? "Email" : action.type === "call" ? "Phone call" : "AI Summarize"}</strong><small>{action.type === "email" ? "Email functionality" : action.type === "call" ? "Call functionality" : "AI text & document processing"}</small></div>
+                            <button type="button" className="remove-action" onClick={() => removeAction(action.clientKey)} aria-label={`Remove ${action.type} action`} title="Remove action"><Trash2 size={15} /></button>
+                          </div>
+                          {action.type === "email" ? <>
+                            <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
+                            <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
+                            <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message (supports {{ai_output}})" /></label>
+                          </> : action.type === "call" ? <>
+                            <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
+                            <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
+                            <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
+                          </> : <>
+                            <label className="form-label">Task mode<select value={action.aiMode || "summarize"} onChange={(event) => updateAction(action.clientKey, { aiMode: event.target.value })}><option value="summarize">Summarize text / document</option><option value="action_items">Extract action items</option><option value="custom">Custom AI prompt</option></select></label>
+                            <label className="form-label">{action.aiMode === "custom" ? "Instruction prompt" : "Focus / extra instruction"}<input maxLength={1000} value={action.aiPrompt || ""} onChange={(event) => updateAction(action.clientKey, { aiPrompt: event.target.value })} placeholder="Optional instruction" /></label>
+                            <label className="form-label">Input text / document<textarea maxLength={15000} rows={4} value={action.aiInput || ""} onChange={(event) => updateAction(action.clientKey, { aiInput: event.target.value })} placeholder="Paste text or notes to summarize..." /></label>
+                          </>}
+                        </article>
+                      ))}
+                    </div>}
+                    {form.actions.length === 0 && <p className="no-actions-hint">Add an AI Summarize, Email, or Call step.</p>}
+                    <div className="add-action-buttons add-action-buttons-three">
+                      <button type="button" className="add-action-button" onClick={() => addAction("ai")}><Sparkles size={15} />Add AI Summarize</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add email</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add call</button>
+                    </div>
+                  </section>
+                </>
+              )}
               <div className="editor-actions"><button type="button" className="secondary-button" onClick={() => { setError(""); setActivePage("workflows"); }}>Cancel</button><button type="submit" className="primary-button" disabled={saving}>{saving ? "Saving..." : editing ? "Save changes" : <><Plus size={16} />Create workflow</>}</button></div>
             </form>
           </section>}
@@ -899,7 +1045,9 @@ function App() {
 
       {workspaceManagerOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceActionSaving) setWorkspaceManagerOpen(false); }}><section className="modal workspace-manager-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-manager-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-manager-title">Manage workspaces</h2><p className="modal-description">Rename a workspace or remove one you no longer need.</p></div><button className="icon-button" onClick={() => setWorkspaceManagerOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceMessage && <div className="workspace-success" role="status">{workspaceMessage}</div>}{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<div className="workspace-manage-list">{workspaces.filter((workspace) => workspace.isOwner).map((workspace) => <div className="workspace-manage-row" key={workspace.id}><div className="workspace-manage-input"><label className="form-label">Workspace name<input maxLength={60} value={workspaceNames[workspace.id] ?? workspace.name} onChange={(event) => setWorkspaceNames((names) => ({ ...names, [workspace.id]: event.target.value }))} /></label><small>{workspace.workflowCount} workflow{workspace.workflowCount === 1 ? "" : "s"}{workspace.id === activeWorkspace?.id ? " · Current workspace" : ""}</small><div className="workspace-bulk-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Paused")}>Pause all</button><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Active")}>Resume all</button></div></div><button className="secondary-button" disabled={workspaceActionSaving || !(workspaceNames[workspace.id] || "").trim() || (workspaceNames[workspace.id] || "").trim() === workspace.name} onClick={() => renameWorkspace(workspace)}>Save name</button><button className="row-action delete-action" disabled={workspaceActionSaving || ownedWorkspaceCount <= 1} onClick={() => requestWorkspaceDelete(workspace)}>Delete</button></div>)}</div><p className="workspace-limit-note">You can have up to {maxWorkspaces} workspaces. Deleting a workspace moves its workflows into another workspace first.</p><div className="modal-actions"><button className="secondary-button" onClick={() => setWorkspaceManagerOpen(false)}>Close</button><button className="primary-button" onClick={() => { setWorkspaceManagerOpen(false); setWorkspaceName(""); setWorkspaceError(""); setWorkspaceDialogOpen(true); }} disabled={ownedWorkspaceCount >= maxWorkspaces}><Plus size={15} />Create workspace</button></div></section></div>}
 
-      {historyWorkflow && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryWorkflow(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><div className="modal-heading"><div><span className="modal-kicker">ACTIVITY</span><h2 id="history-title">Run history</h2><p className="modal-description">Recent activity for “{historyWorkflow.name}”. A call marked opened was handed to your computer’s phone app.</p></div><button className="icon-button" onClick={() => setHistoryWorkflow(null)} aria-label="Close history"><X size={18} /></button></div>{historyLoading ? <div className="history-empty">Loading activity…</div> : historyItems.length === 0 ? <div className="history-empty">No runs have been recorded for this workflow yet.</div> : <div className="history-list">{historyItems.map((entry) => <article className="history-entry" key={entry._id}><span className={`history-status history-status-${entry.status.toLowerCase()}`}>{entry.status === "Ready" ? "Call ready" : entry.status === "Opened" ? "Call opened" : entry.status}</span><div className="history-entry-copy"><strong>{entry.actionType === "email" ? "Email action" : "Phone call"} · {entry.recipient || "No recipient"}</strong><small>Scheduled {formatDateTime(entry.scheduledFor)} · Attempted {formatDateTime(entry.attemptedAt)}</small>{entry.error && <p>{entry.error}</p>}</div></article>)}</div>}<div className="modal-actions"><button className="secondary-button" onClick={() => setHistoryWorkflow(null)}>Close</button></div></section></div>}
+      {runResult && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setRunResult(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="run-result-title"><div className="modal-heading"><div><span className="modal-kicker">MANUAL RUN</span><h2 id="run-result-title">{runResult.workflowName}</h2><p className="modal-description">{runResult.message}</p></div><button className="icon-button" onClick={() => setRunResult(null)} aria-label="Close run result"><X size={18} /></button></div><div className="history-list">{runResult.results.map((item, index) => <article className="history-entry" key={`${item.actionId || item.type}-${index}`}><span className={`history-status history-status-${item.status.toLowerCase()}`}>{item.status === "Ready" ? "Call ready" : item.status}</span><div className="history-entry-copy"><strong>{item.type === "email" ? "Email action" : item.type === "call" ? "Phone call" : "AI Summarize"} · {item.recipient || "Step"}</strong>{item.error && <p>{item.error}</p>}{item.output && <pre className="ai-output-preview">{item.output}</pre>}</div></article>)}</div>{runResult.summaryOutput && <div className="run-output-actions"><button type="button" className="secondary-button" onClick={() => { navigator.clipboard?.writeText(runResult.summaryOutput); setCopiedOutput(true); }}><Copy size={14} />{copiedOutput ? "Copied AI output" : "Copy AI output"}</button></div>}<div className="modal-actions"><button className="primary-button" onClick={() => setRunResult(null)}>Done</button></div></section></div>}
+
+      {historyWorkflow && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryWorkflow(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><div className="modal-heading"><div><span className="modal-kicker">ACTIVITY</span><h2 id="history-title">Run history</h2><p className="modal-description">Recent activity for “{historyWorkflow.name}”. A call marked opened was handed to your computer’s phone app.</p></div><button className="icon-button" onClick={() => setHistoryWorkflow(null)} aria-label="Close history"><X size={18} /></button></div>{historyLoading ? <div className="history-empty">Loading activity…</div> : historyItems.length === 0 ? <div className="history-empty">No runs have been recorded for this workflow yet.</div> : <div className="history-list">{historyItems.map((entry) => <article className="history-entry" key={entry._id}><span className={`history-status history-status-${entry.status.toLowerCase()}`}>{entry.status === "Ready" ? "Call ready" : entry.status === "Opened" ? "Call opened" : entry.status}</span><div className="history-entry-copy"><strong>{entry.actionType === "email" ? "Email action" : entry.actionType === "call" ? "Phone call" : "AI Summarize"} · {entry.recipient || "No recipient"}{entry.triggerType === "manual" ? " · Manual run" : ""}</strong><small>{entry.triggerType === "manual" ? "Triggered" : "Scheduled"} {formatDateTime(entry.scheduledFor)} · Attempted {formatDateTime(entry.attemptedAt)}</small>{entry.error && <p>{entry.error}</p>}{entry.output && <pre className="ai-output-preview">{entry.output}</pre>}</div></article>)}</div>}<div className="modal-actions"><button className="secondary-button" onClick={() => setHistoryWorkflow(null)}>Close</button></div></section></div>}
 
       {workspacePendingDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title"><div className="modal-heading"><div><span className="modal-kicker">DELETE WORKSPACE</span><h2 id="workspace-delete-title">Delete “{workspacePendingDelete.name}”?</h2><p className="modal-description">The workspace will be removed. Its workflows will stay in your account.</p></div><button className="icon-button" onClick={() => setWorkspacePendingDelete(null)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}{workspacePendingDelete.workflowCount > 0 && <label className="form-label">Move {workspacePendingDelete.workflowCount} workflow{workspacePendingDelete.workflowCount === 1 ? "" : "s"} to<select value={workspaceDeleteTarget} onChange={(event) => setWorkspaceDeleteTarget(event.target.value)}>{workspaces.filter((workspace) => workspace.isOwner && workspace.id !== workspacePendingDelete.id).map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>}<div className="modal-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => { setWorkspacePendingDelete(null); setWorkspaceError(""); }}>Cancel</button><button className="primary-button danger-button" disabled={workspaceActionSaving || (workspacePendingDelete.workflowCount > 0 && !workspaceDeleteTarget)} onClick={confirmWorkspaceDelete}>{workspaceActionSaving ? "Deleting…" : "Delete workspace"}</button></div></section></div>}
 
@@ -956,7 +1104,8 @@ function formatDateTime(date) {
 
 function toLocalDateTime(date) {
   if (!date) return "";
-  const localDate = new Date(new Date(date).getTime() - new Date(date).getTimezoneOffset() * 60000);
+  const target = new Date(date);
+  const localDate = new Date(target.getTime() - target.getTimezoneOffset() * 60000);
   return localDate.toISOString().slice(0, 16);
 }
 
