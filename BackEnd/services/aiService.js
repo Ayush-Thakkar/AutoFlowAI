@@ -1,14 +1,19 @@
 function getAiConfig() {
   const providerName = (process.env.AGENT_PROVIDER || "openai").trim().toLowerCase();
 
-  if (providerName === "openrouter") {
-    if (!process.env.OPENROUTER_API_KEY) {
-      throw new Error("AI action is not configured. Add OPENROUTER_API_KEY to BackEnd/.env.");
+  if (["openrouter", "openai-compatible", "kodekey", "kodekloud"].includes(providerName)) {
+    const apiKey = providerName === "openrouter"
+      ? process.env.OPENROUTER_API_KEY
+      : process.env.AGENT_API_KEY || process.env.KODEKEY_API_KEY;
+    if (!apiKey) {
+      throw new Error(`AI action is not configured. Add ${providerName === "openrouter" ? "OPENROUTER_API_KEY" : "AGENT_API_KEY"} to BackEnd/.env.`);
     }
+    const model = process.env.AGENT_MODEL || (providerName === "openrouter" ? "openrouter/free" : "");
+    if (!model) throw new Error("AI action is not configured. Add AGENT_MODEL with the model ID from your AI service.");
     return {
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: (process.env.AGENT_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/$/, ""),
-      model: process.env.AGENT_MODEL || "openrouter/free",
+      apiKey,
+      baseURL: (process.env.AGENT_BASE_URL || (providerName === "openrouter" ? "https://openrouter.ai/api/v1" : "https://api.ai.kodekloud.com/v1")).replace(/\/$/, ""),
+      model,
     };
   }
 
@@ -23,12 +28,15 @@ function getAiConfig() {
     };
   }
 
-  throw new Error(`Unsupported AGENT_PROVIDER '${providerName}'. Use 'openrouter' or 'openai'.`);
+  throw new Error(`Unsupported AGENT_PROVIDER '${providerName}'. Use 'openrouter', 'openai-compatible', or 'openai'.`);
 }
 
 function buildSystemInstruction(mode, customPrompt) {
   if (mode === "action_items") {
     return "You extract clear, concise action items and next steps from the provided text. Use short bullet points.";
+  }
+  if (mode === "classify") {
+    return `You classify or evaluate the provided input according to the user's criteria. Reply concisely with the classification label or short decision.${customPrompt ? ` Criteria: ${customPrompt}` : ""}`;
   }
   if (mode === "custom") {
     return "You are an automation assistant executing a workflow step. Follow the user's instruction accurately and concisely.";
@@ -37,14 +45,30 @@ function buildSystemInstruction(mode, customPrompt) {
   return `You summarize documents and notes into a clear, concise summary with key takeaways.${extra}`;
 }
 
-async function runAiAction(action, previousOutput = "") {
+function renderVariables(text, context = {}) {
+  if (!text) return "";
+  return String(text)
+    .replaceAll("{{ai_output}}", context.aiOutput || "")
+    .replaceAll("{{http.body}}", context.httpBody || "")
+    .replaceAll("{{http.status}}", context.httpStatus ? String(context.httpStatus) : "")
+    .replaceAll("{{trigger.payload}}", context.triggerPayloadText || "")
+    .replaceAll("{{trigger.type}}", context.triggerType || "")
+    .replaceAll("{{last_output}}", context.lastOutput || "")
+    .replaceAll("{{workflow.name}}", context.workflowName || "");
+}
+
+async function runAiAction(action, context = {}) {
   const { apiKey, baseURL, model } = getAiConfig();
   const mode = action.aiMode || "summarize";
-  const customPrompt = (action.aiPrompt || "").trim();
-  const rawInput = (action.aiInput || "").replaceAll("{{ai_output}}", previousOutput || "").trim();
+  const customPrompt = renderVariables((action.aiPrompt || "").trim(), context);
+  let rawInput = renderVariables((action.aiInput || "").trim(), context);
+
+  if (!rawInput) {
+    rawInput = (context.lastOutput || context.triggerPayloadText || "").trim();
+  }
 
   if (!rawInput && !customPrompt) {
-    throw new Error("Add text to summarize or a prompt for the AI action.");
+    throw new Error("Add text to process or a prompt for the AI action.");
   }
 
   const userContent = mode === "custom"
@@ -82,4 +106,4 @@ async function runAiAction(action, previousOutput = "") {
   return output;
 }
 
-module.exports = { runAiAction };
+module.exports = { runAiAction, renderVariables };

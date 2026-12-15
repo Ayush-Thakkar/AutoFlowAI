@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -12,27 +12,56 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Clock3, Mail, Phone, Plus, Sparkles, Trash2, Upload } from "lucide-react";
+import {
+  Clock3,
+  Copy,
+  GitBranch,
+  Globe,
+  Hourglass,
+  Mail,
+  Phone,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  Webhook,
+  X,
+} from "lucide-react";
 import { defaultActionData } from "../utils/workflowGraph.js";
 
 const NODE_META = {
-  ai: { label: "AI Summarize", subtitle: "Summarize or extract tasks", icon: Sparkles },
+  ai: { label: "AI Summarize", subtitle: "Summarize, extract, classify", icon: Sparkles },
+  http: { label: "HTTP Request", subtitle: "Call external REST API", icon: Globe },
+  condition: { label: "Condition (Filter)", subtitle: "Continue only if matched", icon: GitBranch },
+  delay: { label: "Delay / Wait", subtitle: "Pause before next step", icon: Hourglass },
   email: { label: "Send Email", subtitle: "Deliver via SMTP", icon: Mail },
   call: { label: "Phone Call", subtitle: "Windows Call Companion", icon: Phone },
 };
 
 function TriggerNode({ data, selected }) {
+  const mode = data.triggerMode || (data.triggerAt ? "schedule" : "manual");
+  const isWebhook = mode === "webhook";
+  const isSchedule = mode === "schedule";
+
   return (
     <div className={`rf-node rf-node-trigger ${selected ? "rf-node-selected" : ""}`}>
       <div className="rf-node-head">
-        <span className="rf-node-icon rf-icon-trigger"><Clock3 size={14} /></span>
+        <span className="rf-node-icon rf-icon-trigger">
+          {isWebhook ? <Webhook size={14} /> : <Clock3 size={14} />}
+        </span>
         <div className="rf-node-titles">
           <strong>Trigger</strong>
-          <small>{data.triggerAt ? `${data.recurrence || "once"} schedule` : "Manual Run Now"}</small>
+          <small>
+            {isWebhook ? "Incoming Webhook" : isSchedule ? `${data.recurrence || "once"} schedule` : "Manual Run Now"}
+          </small>
         </div>
       </div>
       <div className="rf-node-preview">
-        {data.triggerAt ? data.triggerAt.replace("T", " ") : "Run anytime from dashboard"}
+        {isWebhook
+          ? "POST JSON payload to webhook URL"
+          : isSchedule
+            ? (data.triggerAt ? data.triggerAt.replace("T", " ") : "Pick run date & time")
+            : "Run anytime from dashboard"}
       </div>
       <Handle type="source" position={Position.Right} className="rf-handle" />
     </div>
@@ -49,9 +78,23 @@ function ActionNode({ id, data, selected }) {
   } else if (data.actionType === "call") {
     preview = data.recipientPhone || "Set international phone (+...)";
   } else if (data.actionType === "ai") {
-    const modeLabel = data.aiMode === "action_items" ? "Action items" : data.aiMode === "custom" ? "Custom prompt" : "Summarize";
+    const modeLabel = data.aiMode === "action_items"
+      ? "Action items"
+      : data.aiMode === "classify"
+        ? "Classify"
+        : data.aiMode === "custom"
+          ? "Custom prompt"
+          : "Summarize";
     const snippet = (data.aiInput || data.aiPrompt || "").trim();
-    preview = snippet ? `${modeLabel}: ${snippet.slice(0, 42)}${snippet.length > 42 ? "…" : ""}` : `${modeLabel} · Add input text`;
+    preview = snippet ? `${modeLabel}: ${snippet.slice(0, 38)}${snippet.length > 38 ? "…" : ""}` : `${modeLabel} · Upstream or text`;
+  } else if (data.actionType === "http") {
+    preview = data.httpUrl ? `${data.httpMethod || "GET"} ${data.httpUrl}` : "Set HTTP method & URL";
+  } else if (data.actionType === "condition") {
+    preview = data.conditionOperator === "not_empty"
+      ? `If ${data.conditionSource || "last_output"} is not empty`
+      : `If ${data.conditionSource || "last_output"} ${data.conditionOperator || "contains"} "${data.conditionValue || "..."}"`;
+  } else if (data.actionType === "delay") {
+    preview = `Wait ${data.delaySeconds || 5} second${Number(data.delaySeconds || 5) === 1 ? "" : "s"}`;
   }
 
   return (
@@ -97,9 +140,12 @@ function CanvasInner({
   onGraphChange,
   form,
   onFormMetaChange,
+  webhookUrl,
+  onRegenerateWebhook,
 }) {
   const wrapperRef = useRef(null);
   const { screenToFlowPosition } = useReactFlow();
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const deleteNodeById = useCallback((targetId) => {
     if (targetId === "trigger") return;
@@ -116,13 +162,14 @@ function CanvasInner({
         : {
           ...node,
           data: {
+            triggerMode: form.triggerMode || (form.triggerAt ? "schedule" : "manual"),
             triggerAt: form.triggerAt || "",
             recurrence: form.recurrence || "once",
             timeZone: form.timeZone || "UTC",
           },
         }
     )),
-    [nodes, deleteNodeById, form.triggerAt, form.recurrence, form.timeZone]
+    [nodes, deleteNodeById, form.triggerMode, form.triggerAt, form.recurrence, form.timeZone]
   );
 
   const onNodesChange = useCallback((changes) => {
@@ -148,7 +195,7 @@ function CanvasInner({
     const id = `step-${crypto.randomUUID().slice(0, 8)}`;
     const lastNode = nodes[nodes.length - 1];
     const position = positionOverride || {
-      x: (lastNode?.position?.x ?? 40) + 270,
+      x: (lastNode?.position?.x ?? 40) + 255,
       y: lastNode?.position?.y ?? 120,
     };
     const newNode = {
@@ -187,8 +234,10 @@ function CanvasInner({
     appendNode(type, position);
   }, [screenToFlowPosition, appendNode]);
 
-  const selectedNode = nodes.find((node) => node.id === selectedNodeId) || nodes[0] || null;
+  const selectedNode = selectedNodeId ? (nodes.find((node) => node.id === selectedNodeId) || null) : null;
   const hasAiNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "ai");
+  const hasHttpNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "http");
+  const isWebhookTrigger = form.triggerMode === "webhook";
 
   function updateSelectedAction(changes) {
     if (!selectedNode || selectedNode.type !== "actionNode") return;
@@ -196,6 +245,14 @@ function CanvasInner({
       node.id === selectedNode.id ? { ...node, data: { ...node.data, ...changes } } : node
     );
     onGraphChange(nextNodes, edges);
+  }
+
+  function appendToken(field, token) {
+    if (!selectedNode || selectedNode.type !== "actionNode") return;
+    const currentVal = selectedNode.data[field] || "";
+    updateSelectedAction({
+      [field]: currentVal ? `${currentVal}\n${token}` : token,
+    });
   }
 
   function handleTextFileUpload(event) {
@@ -210,100 +267,190 @@ function CanvasInner({
     event.target.value = "";
   }
 
+  const variableChips = [
+    ...(hasAiNode ? ["{{ai_output}}"] : []),
+    ...(hasHttpNode ? ["{{http.body}}"] : []),
+    ...(isWebhookTrigger ? ["{{trigger.payload}}"] : []),
+  ];
+
   return (
     <div className="visual-builder-shell">
-      <aside className="visual-palette" aria-label="Workflow steps palette">
-        <div className="visual-palette-title">DRAG OR CLICK TO ADD</div>
-        {Object.entries(NODE_META).map(([type, meta]) => {
-          const Icon = meta.icon;
-          return (
-            <button
-              key={type}
-              type="button"
-              className={`palette-item palette-item-${type}`}
-              draggable
-              onDragStart={(event) => {
-                event.dataTransfer.setData("application/autoflow-node", type);
-                event.dataTransfer.effectAllowed = "move";
-              }}
-              onClick={() => appendNode(type)}
-            >
-              <span className={`palette-icon rf-icon-${type}`}><Icon size={15} /></span>
-              <span>
+      <div className="visual-palette-bar" aria-label="Workflow steps palette">
+        <div className="visual-palette-header">
+          <span className="visual-palette-title">DRAG OR CLICK TO ADD</span>
+          <span className="visual-palette-subhint">Drag onto canvas or click · Connect handles left → right · Click a node to edit</span>
+        </div>
+        <div className="visual-palette-items">
+          {Object.entries(NODE_META).map(([type, meta]) => {
+            const Icon = meta.icon;
+            return (
+              <button
+                key={type}
+                type="button"
+                className={`palette-item palette-item-${type}`}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.setData("application/autoflow-node", type);
+                  event.dataTransfer.effectAllowed = "move";
+                }}
+                onClick={() => appendNode(type)}
+                title={meta.subtitle}
+              >
+                <span className={`palette-icon rf-icon-${type}`}><Icon size={14} /></span>
                 <strong>{meta.label}</strong>
-                <small>{meta.subtitle}</small>
-              </span>
-              <Plus size={14} className="palette-plus" />
+                <Plus size={13} className="palette-plus" />
+              </button>
+            );
+          })}
+          {!selectedNode && (
+            <button
+              type="button"
+              className="secondary-button palette-inspector-toggle"
+              onClick={() => onSelectNode("trigger")}
+            >
+              Trigger settings
             </button>
-          );
-        })}
-        <p className="visual-palette-hint">
-          Drag steps onto the canvas and connect handles left-to-right to set execution order.
-        </p>
-      </aside>
-
-      <div className="visual-canvas-wrap" ref={wrapperRef}>
-        <ReactFlow
-          nodes={decoratedNodes}
-          edges={edges}
-          nodeTypes={nodeTypes}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
-          onDrop={onDrop}
-          onDragOver={onDragOver}
-          onNodeClick={(_, node) => onSelectNode(node.id)}
-          fitView
-          fitViewOptions={{ padding: 0.25 }}
-          deleteKeyCode={["Backspace", "Delete"]}
-        >
-          <Background gap={18} size={1} />
-          <Controls showInteractive={false} />
-        </ReactFlow>
+          )}
+        </div>
       </div>
 
-      <aside className="visual-inspector" aria-label="Selected step settings">
-        {!selectedNode || selectedNode.id === "trigger" ? (
-          <div className="inspector-body">
-            <div className="inspector-header">
-              <strong>Trigger settings</strong>
-              <small>Leave Run at blank for manual Run Now workflows.</small>
-            </div>
+      <div className={`visual-workspace ${selectedNode ? "has-inspector" : ""}`}>
+        <div className="visual-canvas-wrap" ref={wrapperRef}>
+          <ReactFlow
+            nodes={decoratedNodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onDrop={onDrop}
+            onDragOver={onDragOver}
+            onNodeClick={(_, node) => onSelectNode(node.id)}
+            onPaneClick={() => onSelectNode(null)}
+            fitView
+            fitViewOptions={{ padding: 0.25 }}
+            deleteKeyCode={["Backspace", "Delete"]}
+          >
+            <Background gap={18} size={1} />
+            <Controls showInteractive={false} />
+          </ReactFlow>
+        </div>
+
+        {selectedNode && (
+          <aside className="visual-inspector" aria-label="Selected step settings">
+            {selectedNode.id === "trigger" ? (
+              <div className="inspector-body">
+                <div className="inspector-header">
+                  <div>
+                    <strong>Trigger settings</strong>
+                    <small>Choose how this workflow starts.</small>
+                  </div>
+                  <button type="button" className="icon-button" onClick={() => onSelectNode(null)} aria-label="Hide details" title="Hide details"><X size={15} /></button>
+                </div>
             <label className="form-label">
-              Run at <small>OPTIONAL</small>
-              <input
-                type="datetime-local"
-                value={form.triggerAt}
-                required={form.recurrence !== "once"}
-                onChange={(event) => onFormMetaChange({ triggerAt: event.target.value })}
-              />
-            </label>
-            <label className="form-label">
-              Repeat
+              Trigger type
               <select
-                value={form.recurrence}
-                onChange={(event) => onFormMetaChange({ recurrence: event.target.value })}
+                value={form.triggerMode || "manual"}
+                onChange={(event) => {
+                  const nextMode = event.target.value;
+                  onFormMetaChange({
+                    triggerMode: nextMode,
+                    ...(nextMode !== "schedule" ? { triggerAt: "", recurrence: "once" } : {}),
+                  });
+                }}
               >
-                <option value="once">Does not repeat</option>
-                <option value="daily">Every day</option>
-                <option value="weekly">Every week</option>
-                <option value="monthly">Every month</option>
+                <option value="manual">Manual Run Now</option>
+                <option value="schedule">Scheduled time</option>
+                <option value="webhook">Incoming Webhook</option>
               </select>
             </label>
-            <p className="timezone-note">Timezone: <strong>{form.timeZone}</strong></p>
+
+            {form.triggerMode === "schedule" && (
+              <>
+                <label className="form-label">
+                  Run at
+                  <input
+                    type="datetime-local"
+                    value={form.triggerAt}
+                    required={form.recurrence !== "once"}
+                    onChange={(event) => onFormMetaChange({ triggerAt: event.target.value })}
+                  />
+                </label>
+                <label className="form-label">
+                  Repeat
+                  <select
+                    value={form.recurrence}
+                    onChange={(event) => onFormMetaChange({ recurrence: event.target.value })}
+                  >
+                    <option value="once">Does not repeat</option>
+                    <option value="daily">Every day</option>
+                    <option value="weekly">Every week</option>
+                    <option value="monthly">Every month</option>
+                  </select>
+                </label>
+                <p className="timezone-note">Timezone: <strong>{form.timeZone}</strong></p>
+              </>
+            )}
+
+            {form.triggerMode === "webhook" && (
+              <div className="webhook-box">
+                <strong>Webhook URL (POST JSON)</strong>
+                {webhookUrl ? (
+                  <>
+                    <code className="webhook-url-text">{webhookUrl}</code>
+                    <div className="webhook-actions">
+                      <button
+                        type="button"
+                        className="secondary-button inspector-chip-button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(webhookUrl);
+                          setCopiedWebhook(true);
+                          setTimeout(() => setCopiedWebhook(false), 2000);
+                        }}
+                      >
+                        <Copy size={12} />{copiedWebhook ? "Copied URL" : "Copy URL"}
+                      </button>
+                      {onRegenerateWebhook && (
+                        <button
+                          type="button"
+                          className="secondary-button inspector-chip-button"
+                          onClick={onRegenerateWebhook}
+                        >
+                          Rotate token
+                        </button>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <small className="field-hint">Save this workflow to generate its secret webhook URL.</small>
+                )}
+                <small className="field-hint">
+                  Workflow must be <b>Active</b>. Downstream steps can read <code>{"{{trigger.payload}}"}</code>.
+                </small>
+              </div>
+            )}
+
+            {form.triggerMode === "manual" && (
+              <small className="field-hint">
+                Run anytime from the dashboard using the <b>Run now</b> button.
+              </small>
+            )}
           </div>
-        ) : (
-          <div className="inspector-body">
-            <div className="inspector-header">
-              <strong>{NODE_META[selectedNode.data.actionType]?.label || "Step"}</strong>
-              <button
-                type="button"
-                className="row-action delete-action"
-                onClick={() => deleteNodeById(selectedNode.id)}
-              >
-                Remove step
-              </button>
-            </div>
+            ) : (
+              <div className="inspector-body">
+                <div className="inspector-header">
+                  <strong>{NODE_META[selectedNode.data.actionType]?.label || "Step"}</strong>
+                  <div className="inspector-header-actions">
+                    <button
+                      type="button"
+                      className="row-action delete-action"
+                      onClick={() => deleteNodeById(selectedNode.id)}
+                    >
+                      Remove
+                    </button>
+                    <button type="button" className="icon-button" onClick={() => onSelectNode(null)} aria-label="Hide details" title="Hide details"><X size={15} /></button>
+                  </div>
+                </div>
 
             {selectedNode.data.actionType === "email" && (
               <>
@@ -336,21 +483,22 @@ function CanvasInner({
                     rows={4}
                     value={selectedNode.data.message}
                     onChange={(event) => updateSelectedAction({ message: event.target.value })}
-                    placeholder="Write your email message or insert {{ai_output}}"
+                    placeholder="Write your email message"
                   />
                 </label>
-                {hasAiNode && (
-                  <button
-                    type="button"
-                    className="secondary-button inspector-chip-button"
-                    onClick={() => updateSelectedAction({
-                      message: selectedNode.data.message
-                        ? `${selectedNode.data.message}\n\n{{ai_output}}`
-                        : "{{ai_output}}",
-                    })}
-                  >
-                    + Insert {"{{ai_output}}"}
-                  </button>
+                {variableChips.length > 0 && (
+                  <div className="variable-chips">
+                    {variableChips.map((token) => (
+                      <button
+                        key={token}
+                        type="button"
+                        className="secondary-button inspector-chip-button"
+                        onClick={() => appendToken("message", token)}
+                      >
+                        + {token}
+                      </button>
+                    ))}
+                  </div>
                 )}
               </>
             )}
@@ -384,46 +532,187 @@ function CanvasInner({
                   >
                     <option value="summarize">Summarize text / document</option>
                     <option value="action_items">Extract action items</option>
+                    <option value="classify">Classify / evaluate input</option>
                     <option value="custom">Custom AI prompt</option>
                   </select>
                 </label>
                 <label className="form-label">
-                  {selectedNode.data.aiMode === "custom" ? "Instruction prompt" : "Focus / extra instruction"}
+                  {selectedNode.data.aiMode === "custom" ? "Instruction prompt" : "Focus / criteria"}
                   <input
                     maxLength={1000}
                     value={selectedNode.data.aiPrompt}
                     onChange={(event) => updateSelectedAction({ aiPrompt: event.target.value })}
-                    placeholder={selectedNode.data.aiMode === "custom" ? "e.g. Rewrite these notes as a crisp status update" : "Optional: e.g. Keep under 3 bullet points"}
+                    placeholder={selectedNode.data.aiMode === "classify" ? "e.g. Reply URGENT or NORMAL" : "Optional instruction"}
                   />
                 </label>
                 <label className="form-label">
                   Input text / document
                   <textarea
                     maxLength={15000}
-                    rows={5}
+                    rows={4}
                     value={selectedNode.data.aiInput}
                     onChange={(event) => updateSelectedAction({ aiInput: event.target.value })}
-                    placeholder="Paste meeting notes, an article, or a document to summarize..."
+                    placeholder="Paste text, load a file, or leave blank to use previous step / webhook payload..."
                   />
                 </label>
-                <label className="secondary-button inspector-upload-button">
-                  <Upload size={14} />
-                  Load .txt / .md file
+                <div className="variable-chips">
+                  <label className="secondary-button inspector-upload-button">
+                    <Upload size={14} />
+                    Load .txt / .md
+                    <input
+                      type="file"
+                      accept=".txt,.md,.csv,.json,.log"
+                      hidden
+                      onChange={handleTextFileUpload}
+                    />
+                  </label>
+                  {hasHttpNode && (
+                    <button type="button" className="secondary-button inspector-chip-button" onClick={() => appendToken("aiInput", "{{http.body}}")}>
+                      + {"{{http.body}}"}
+                    </button>
+                  )}
+                  {isWebhookTrigger && (
+                    <button type="button" className="secondary-button inspector-chip-button" onClick={() => appendToken("aiInput", "{{trigger.payload}}")}>
+                      + {"{{trigger.payload}}"}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+
+            {selectedNode.data.actionType === "http" && (
+              <>
+                <label className="form-label">
+                  HTTP Method
+                  <select
+                    value={selectedNode.data.httpMethod || "GET"}
+                    onChange={(event) => updateSelectedAction({ httpMethod: event.target.value })}
+                  >
+                    <option value="GET">GET</option>
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                    <option value="PATCH">PATCH</option>
+                    <option value="DELETE">DELETE</option>
+                  </select>
+                </label>
+                <label className="form-label">
+                  URL
                   <input
-                    type="file"
-                    accept=".txt,.md,.csv,.json,.log"
-                    hidden
-                    onChange={handleTextFileUpload}
+                    type="url"
+                    required
+                    maxLength={1000}
+                    value={selectedNode.data.httpUrl || ""}
+                    onChange={(event) => updateSelectedAction({ httpUrl: event.target.value })}
+                    placeholder="https://api.example.com/hook"
                   />
                 </label>
+                <label className="form-label">
+                  Headers JSON <small>OPTIONAL</small>
+                  <textarea
+                    rows={2}
+                    maxLength={2000}
+                    value={selectedNode.data.httpHeaders || ""}
+                    onChange={(event) => updateSelectedAction({ httpHeaders: event.target.value })}
+                    placeholder='{"Authorization": "Bearer ..."}'
+                  />
+                </label>
+                {selectedNode.data.httpMethod !== "GET" && (
+                  <>
+                    <label className="form-label">
+                      Request Body <small>OPTIONAL</small>
+                      <textarea
+                        rows={3}
+                        maxLength={10000}
+                        value={selectedNode.data.httpBody || ""}
+                        onChange={(event) => updateSelectedAction({ httpBody: event.target.value })}
+                        placeholder='{"text": "{{ai_output}}"}'
+                      />
+                    </label>
+                    {variableChips.length > 0 && (
+                      <div className="variable-chips">
+                        {variableChips.map((token) => (
+                          <button
+                            key={token}
+                            type="button"
+                            className="secondary-button inspector-chip-button"
+                            onClick={() => appendToken("httpBody", token)}
+                          >
+                            + {token}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+
+            {selectedNode.data.actionType === "condition" && (
+              <>
+                <label className="form-label">
+                  Check value from
+                  <select
+                    value={selectedNode.data.conditionSource || "last_output"}
+                    onChange={(event) => updateSelectedAction({ conditionSource: event.target.value })}
+                  >
+                    <option value="last_output">Previous step output</option>
+                    <option value="ai_output">AI output ({"{{ai_output}}"})</option>
+                    <option value="http_body">HTTP response ({"{{http.body}}"})</option>
+                    <option value="trigger_payload">Webhook payload</option>
+                  </select>
+                </label>
+                <label className="form-label">
+                  Operator
+                  <select
+                    value={selectedNode.data.conditionOperator || "contains"}
+                    onChange={(event) => updateSelectedAction({ conditionOperator: event.target.value })}
+                  >
+                    <option value="contains">Contains text</option>
+                    <option value="not_contains">Does not contain</option>
+                    <option value="equals">Equals (exact)</option>
+                    <option value="not_equals">Does not equal</option>
+                    <option value="not_empty">Is not empty</option>
+                  </select>
+                </label>
+                {selectedNode.data.conditionOperator !== "not_empty" && (
+                  <label className="form-label">
+                    Match value
+                    <input
+                      maxLength={500}
+                      value={selectedNode.data.conditionValue || ""}
+                      onChange={(event) => updateSelectedAction({ conditionValue: event.target.value })}
+                      placeholder="e.g. URGENT"
+                    />
+                  </label>
+                )}
                 <small className="field-hint">
-                  Connect this step before an Email step and use <code>{"{{ai_output}}"}</code> in the email body.
+                  If the condition matches, remaining steps run. Otherwise, the workflow stops cleanly as Skipped.
                 </small>
               </>
             )}
-          </div>
+
+            {selectedNode.data.actionType === "delay" && (
+              <>
+                <label className="form-label">
+                  Wait duration (seconds)
+                  <input
+                    type="number"
+                    min={1}
+                    max={300}
+                    value={selectedNode.data.delaySeconds ?? 5}
+                    onChange={(event) => updateSelectedAction({ delaySeconds: Number(event.target.value) })}
+                  />
+                </label>
+                <small className="field-hint">
+                  Pauses execution for 1–300 seconds before running the next step.
+                </small>
+              </>
+            )}
+              </div>
+            )}
+          </aside>
         )}
-      </aside>
+      </div>
     </div>
   );
 }

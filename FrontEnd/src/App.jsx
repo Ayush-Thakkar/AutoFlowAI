@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import logo from "../Logo.png";
 import WorkflowCanvas from "./components/WorkflowCanvas.jsx";
-import { buildGraphFromForm, extractOrderedActions } from "./utils/workflowGraph.js";
+import { WORKFLOW_TEMPLATES, buildGraphFromForm, defaultActionData, extractOrderedActions, serializeAction } from "./utils/workflowGraph.js";
 import {
   Activity,
   ArrowDownUp,
@@ -14,6 +14,9 @@ import {
   Clock3,
   Command,
   Copy,
+  GitBranch,
+  Globe,
+  Hourglass,
   LogOut,
   Mail,
   MoreHorizontal,
@@ -26,17 +29,39 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Webhook,
   Workflow as WorkflowIcon,
   X,
 } from "lucide-react";
 
+const apiBaseUrl = (import.meta.env.VITE_API_URL || "http://localhost:5000/api").replace(/\/$/, "");
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || "http://localhost:5000/api",
+  baseURL: apiBaseUrl,
   withCredentials: true,
 });
 
 const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [], visualGraph: { nodes: [], edges: [] } };
+const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerMode: "manual", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [], visualGraph: { nodes: [], edges: [] } };
+
+function actionLabel(type) {
+  if (type === "email") return "Email";
+  if (type === "call") return "Call";
+  if (type === "ai") return "AI";
+  if (type === "http") return "HTTP";
+  if (type === "condition") return "Filter";
+  if (type === "delay") return "Delay";
+  return type;
+}
+
+function ActionIcon({ type, size = 11 }) {
+  if (type === "email") return <Mail size={size} />;
+  if (type === "call") return <Phone size={size} />;
+  if (type === "ai") return <Sparkles size={size} />;
+  if (type === "http") return <Globe size={size} />;
+  if (type === "condition") return <GitBranch size={size} />;
+  if (type === "delay") return <Hourglass size={size} />;
+  return <WorkflowIcon size={size} />;
+}
 
 function friendlyError(error) {
   return error.response?.data?.message || "Could not reach the backend. Check that the API and MongoDB are running.";
@@ -526,7 +551,7 @@ function App() {
     const initialGraph = buildGraphFromForm(emptyForm);
     setCanvasNodes(initialGraph.nodes);
     setCanvasEdges(initialGraph.edges);
-    setSelectedNodeId("trigger");
+    setSelectedNodeId(null);
     setBuilderMode("visual");
     setError("");
     setActivePage("create");
@@ -536,16 +561,17 @@ function App() {
     setError("");
     setEditing(workflow);
     const existingActions = workflow.actions?.length
-      ? workflow.actions.map(({ type, recipientEmail, recipientPhone, subject, message, aiMode, aiPrompt, aiInput }) => ({
-        clientKey: crypto.randomUUID(), type, recipientEmail: recipientEmail || "",
-        recipientPhone: recipientPhone || "", subject: subject || "", message: message || "",
-        aiMode: aiMode || "summarize", aiPrompt: aiPrompt || "", aiInput: aiInput || "",
+      ? workflow.actions.map((action) => ({
+        clientKey: crypto.randomUUID(),
+        ...serializeAction(action),
       }))
       : workflow.notificationEmail ? [{
-        clientKey: crypto.randomUUID(), type: "email", recipientEmail: workflow.notificationEmail,
-        recipientPhone: "", subject: `AutoFlowAI reminder: ${workflow.name}`,
+        clientKey: crypto.randomUUID(),
+        ...defaultActionData("email", workflow.name),
+        type: "email",
+        recipientEmail: workflow.notificationEmail,
+        subject: `AutoFlowAI reminder: ${workflow.name}`,
         message: workflow.description || `Your workflow ${workflow.name} is due.`,
-        aiMode: "summarize", aiPrompt: "", aiInput: "",
       }] : [];
     const nextForm = {
       name: workflow.name,
@@ -553,6 +579,7 @@ function App() {
       category: workflow.category || "General",
       tagsText: (workflow.tags || []).join(", "),
       status: workflow.status || "Active",
+      triggerMode: workflow.triggerMode || (workflow.triggerAt ? "schedule" : "manual"),
       triggerAt: toLocalDateTime(workflow.triggerAt),
       recurrence: workflow.recurrence || "once",
       timeZone: workflow.timeZone || browserTimeZone,
@@ -563,9 +590,32 @@ function App() {
     const initialGraph = buildGraphFromForm(nextForm);
     setCanvasNodes(initialGraph.nodes);
     setCanvasEdges(initialGraph.edges);
-    setSelectedNodeId("trigger");
+    setSelectedNodeId(null);
     setBuilderMode("visual");
     setActivePage("create");
+  }
+
+  function applyTemplate(template) {
+    const nextForm = template.build(browserTimeZone);
+    setForm(nextForm);
+    const rebuilt = buildGraphFromForm(nextForm);
+    setCanvasNodes(rebuilt.nodes);
+    setCanvasEdges(rebuilt.edges);
+    setSelectedNodeId(null);
+    setBuilderMode("visual");
+    setError("");
+  }
+
+  async function regenerateWebhook() {
+    if (!editing) return;
+    setError("");
+    try {
+      const { data } = await api.post(`/workflows/${editing._id}/webhook/regenerate`);
+      setEditing(data);
+      setWorkflows((items) => items.map((item) => item._id === data._id ? data : item));
+    } catch (requestError) {
+      setError(friendlyError(requestError));
+    }
   }
 
   async function duplicateWorkflow(workflow) {
@@ -639,16 +689,10 @@ function App() {
         type,
         position,
         data: id === "trigger"
-          ? { triggerAt: form.triggerAt, recurrence: form.recurrence, timeZone: form.timeZone }
+          ? { triggerMode: form.triggerMode, triggerAt: form.triggerAt, recurrence: form.recurrence, timeZone: form.timeZone }
           : {
+            ...serializeAction({ ...data, type: data.actionType }),
             actionType: data.actionType,
-            recipientEmail: data.recipientEmail || "",
-            recipientPhone: data.recipientPhone || "",
-            subject: data.subject || "",
-            message: data.message || "",
-            aiMode: data.aiMode || "summarize",
-            aiPrompt: data.aiPrompt || "",
-            aiInput: data.aiInput || "",
           },
       })),
       edges: nextEdges.map(({ id, source, target }) => ({ id, source, target })),
@@ -662,7 +706,7 @@ function App() {
       const rebuilt = buildGraphFromForm(form);
       setCanvasNodes(rebuilt.nodes);
       setCanvasEdges(rebuilt.edges);
-      setSelectedNodeId("trigger");
+      setSelectedNodeId(null);
     }
     setBuilderMode(nextMode);
   }
@@ -672,10 +716,9 @@ function App() {
       ...current,
       visualGraph: { nodes: [], edges: [] },
       actions: [...current.actions, {
-        clientKey: crypto.randomUUID(), type,
-        recipientEmail: "", recipientPhone: "", subject: "",
-        message: type === "call" ? `This is a reminder about ${current.name || "your workflow"}.` : "",
-        aiMode: "summarize", aiPrompt: "", aiInput: "",
+        clientKey: crypto.randomUUID(),
+        ...defaultActionData(type, current.name),
+        type,
       }],
     }));
   }
@@ -699,11 +742,12 @@ function App() {
   async function saveWorkflow(event) {
     event.preventDefault();
     setError("");
-    if (form.recurrence !== "once" && !form.triggerAt) {
+    if (form.triggerMode === "schedule" && form.recurrence !== "once" && !form.triggerAt) {
       setError("Set a start run time when using a repeat schedule.");
       return;
     }
-    for (const action of form.actions) {
+    for (let index = 0; index < form.actions.length; index += 1) {
+      const action = form.actions[index];
       if (action.type === "email") {
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test((action.recipientEmail || "").trim())) {
           setError("Enter a valid recipient email for every Email step.");
@@ -718,9 +762,23 @@ function App() {
         setError("Enter an international phone number (e.g. +14155552671) for every Call step.");
         return;
       }
-      if (action.type === "ai" && !(action.aiInput || "").trim() && !(action.aiPrompt || "").trim()) {
+      const hasUpstreamData = form.triggerMode === "webhook" || form.actions.slice(0, index).some((prev) => prev.type === "http" || prev.type === "ai");
+      if (action.type === "ai" && !(action.aiInput || "").trim() && !(action.aiPrompt || "").trim() && !hasUpstreamData) {
         setError("Add text to summarize or a prompt for every AI Summarize step.");
         return;
+      }
+      if (action.type === "http") {
+        let validUrl = false;
+        try {
+          const parsed = new URL((action.httpUrl || "").trim());
+          validUrl = ["http:", "https:"].includes(parsed.protocol);
+        } catch {
+          // Invalid URL handled below.
+        }
+        if (!validUrl) {
+          setError("Enter a valid http:// or https:// URL for every HTTP Request step.");
+          return;
+        }
       }
     }
     setSaving(true);
@@ -729,7 +787,7 @@ function App() {
         ...form,
         tags: form.tagsText.split(",").map((tag) => tag.trim()).filter(Boolean),
         workspaceId: activeWorkspace.id,
-        triggerAt: form.triggerAt ? new Date(form.triggerAt).toISOString() : null,
+        triggerAt: form.triggerMode === "schedule" && form.triggerAt ? new Date(form.triggerAt).toISOString() : null,
         notificationEmail: "",
         actions: form.actions.map((action) => {
           const actionInput = { ...action };
@@ -928,8 +986,14 @@ function App() {
                           <strong>{workflow.name}</strong>
                           <span>{workflow.description || "No description added"}</span>
                           <span className="workflow-labels"><small className="category-badge">{workflow.category || "General"}</small>{(workflow.tags || []).map((tag) => <small className="workflow-tag" key={tag}>{tag}</small>)}</span>
-                          {workflow.triggerAt ? <small className="reminder-note">{workflow.recurrence && workflow.recurrence !== "once" ? `Repeats ${workflow.recurrence} · next run` : workflow.actions?.some((action) => action.type === "call") ? "Actions scheduled" : "Scheduled"} {formatDateTime(workflow.triggerAt)}</small> : workflow.actions?.length > 0 ? <small className="reminder-note">Manual run workflow{workflow.lastRunAt ? ` · last ran ${formatDateTime(workflow.lastRunAt)}` : ""}</small> : null}
-                          {workflow.actions?.length > 0 && <span className="workflow-action-tags">{workflow.actions.map((action, index) => <span className="workflow-action-item" key={action._id || index}><small className={`action-tag action-tag-${action.type}`}>{action.type === "email" ? <Mail size={11} /> : action.type === "call" ? <Phone size={11} /> : <Sparkles size={11} />}{action.type === "email" ? "Email" : action.type === "call" ? "Call" : "AI"}{action.executionStatus && action.executionStatus !== "Pending" ? ` · ${action.type === "call" && action.executionStatus === "Ready" ? "Ready" : action.executionStatus}` : ""}</small></span>)}</span>}
+                          {workflow.triggerMode === "webhook"
+                            ? <small className="reminder-note"><Webhook size={11} /> Webhook trigger{workflow.lastRunAt ? ` · last ran ${formatDateTime(workflow.lastRunAt)}` : ""}</small>
+                            : workflow.triggerAt
+                              ? <small className="reminder-note">{workflow.recurrence && workflow.recurrence !== "once" ? `Repeats ${workflow.recurrence} · next run` : workflow.actions?.some((action) => action.type === "call") ? "Actions scheduled" : "Scheduled"} {formatDateTime(workflow.triggerAt)}</small>
+                              : workflow.actions?.length > 0
+                                ? <small className="reminder-note">Manual run workflow{workflow.lastRunAt ? ` · last ran ${formatDateTime(workflow.lastRunAt)}` : ""}</small>
+                                : null}
+                          {workflow.actions?.length > 0 && <span className="workflow-action-tags">{workflow.actions.map((action, index) => <span className="workflow-action-item" key={action._id || index}><small className={`action-tag action-tag-${action.type}`}><ActionIcon type={action.type} />{actionLabel(action.type)}{action.executionStatus && action.executionStatus !== "Pending" ? ` · ${action.executionStatus}` : ""}</small></span>)}</span>}
                         </div>
                       </div>
                       <div><span className={`status-pill ${workflow.status === "Active" ? "status-active" : "status-paused"}`}><i />{workflow.status}</span></div>
@@ -973,6 +1037,22 @@ function App() {
                 <button type="button" className={builderMode === "form" ? "selected" : ""} onClick={() => switchBuilderMode("form")}>Form View</button>
               </div>
             </section>
+            {!editing && (
+              <div className="template-strip" aria-label="Starter templates">
+                <span>Templates:</span>
+                {WORKFLOW_TEMPLATES.map((template) => (
+                  <button
+                    key={template.id}
+                    type="button"
+                    className="template-pill"
+                    title={template.description}
+                    onClick={() => applyTemplate(template)}
+                  >
+                    <Sparkles size={12} />{template.label}
+                  </button>
+                ))}
+              </div>
+            )}
             <form className="workflow-editor" onSubmit={saveWorkflow}>
               <div className="editor-fields">
                 <label className="form-label">Workflow name <span>*</span><input autoFocus maxLength={100} required value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} placeholder="Enter Workflow Name" /></label>
@@ -990,47 +1070,67 @@ function App() {
                   onGraphChange={handleCanvasChange}
                   form={form}
                   onFormMetaChange={(changes) => setForm((current) => ({ ...current, ...changes }))}
+                  webhookUrl={editing?.webhookToken ? `${apiBaseUrl}/webhooks/${editing._id}/${editing.webhookToken}` : ""}
+                  onRegenerateWebhook={editing ? regenerateWebhook : null}
                 />
               ) : (
                 <>
                   <div className="schedule-fields">
-                    <span className="reminder-heading">Run schedule</span>
-                    <p>Leave Run at blank to run this workflow manually with Run now, or set a date and time.</p>
-                    <label className="form-label">Run at <small>OPTIONAL</small><input type="datetime-local" value={form.triggerAt} required={form.recurrence !== "once"} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
-                    <label className="form-label">Repeat<select value={form.recurrence} onChange={(event) => setForm({ ...form, recurrence: event.target.value })}><option value="once">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select></label>
-                    <p className="timezone-note">Schedule timezone: <strong>{form.timeZone}</strong> (your browser’s timezone)</p>
+                    <span className="reminder-heading">Trigger & schedule</span>
+                    <p>Choose whether this workflow runs manually, on a schedule, or via an incoming webhook.</p>
+                    <label className="form-label">Trigger type<select value={form.triggerMode || "manual"} onChange={(event) => { const nextMode = event.target.value; setForm((current) => ({ ...current, triggerMode: nextMode, ...(nextMode !== "schedule" ? { triggerAt: "", recurrence: "once" } : {}) })); }}><option value="manual">Manual Run Now</option><option value="schedule">Scheduled time</option><option value="webhook">Incoming Webhook</option></select></label>
+                    {form.triggerMode === "schedule" && <>
+                      <label className="form-label">Run at<input type="datetime-local" value={form.triggerAt} required={form.recurrence !== "once"} onChange={(event) => setForm({ ...form, triggerAt: event.target.value })} /></label>
+                      <label className="form-label">Repeat<select value={form.recurrence} onChange={(event) => setForm({ ...form, recurrence: event.target.value })}><option value="once">Does not repeat</option><option value="daily">Every day</option><option value="weekly">Every week</option><option value="monthly">Every month</option></select></label>
+                      <p className="timezone-note">Schedule timezone: <strong>{form.timeZone}</strong> (your browser’s timezone)</p>
+                    </>}
+                    {form.triggerMode === "webhook" && <p className="timezone-note">{editing?.webhookToken ? `Webhook URL: ${apiBaseUrl}/webhooks/${editing._id}/${editing.webhookToken}` : "Save this workflow to generate its secret webhook URL."}</p>}
                   </div>
                   <section className="actions-builder" aria-label="Workflow actions">
-                    <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Combine AI Summarize, Email, and Phone Call steps in sequence.</p></div><span>{form.actions.length} added</span></div>
+                    <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Chain AI, HTTP Request, Condition, Delay, Email, and Call steps in order.</p></div><span>{form.actions.length} added</span></div>
                     {form.actions.length > 0 && <div className="action-cards">
                       {form.actions.map((action) => (
                         <article className={`action-card action-card-${action.type}`} key={action.clientKey}>
                           <div className="action-card-heading">
-                            <span className={`action-card-icon action-card-icon-${action.type}`}>{action.type === "email" ? <Mail size={16} /> : action.type === "call" ? <Phone size={16} /> : <Sparkles size={16} />}</span>
-                            <div><strong>{action.type === "email" ? "Email" : action.type === "call" ? "Phone call" : "AI Summarize"}</strong><small>{action.type === "email" ? "Email functionality" : action.type === "call" ? "Call functionality" : "AI text & document processing"}</small></div>
+                            <span className={`action-card-icon action-card-icon-${action.type}`}><ActionIcon type={action.type} size={16} /></span>
+                            <div><strong>{actionLabel(action.type)}</strong><small>Workflow step</small></div>
                             <button type="button" className="remove-action" onClick={() => removeAction(action.clientKey)} aria-label={`Remove ${action.type} action`} title="Remove action"><Trash2 size={15} /></button>
                           </div>
                           {action.type === "email" ? <>
                             <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
                             <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
-                            <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message (supports {{ai_output}})" /></label>
+                            <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message (supports {{ai_output}}, {{http.body}}, {{trigger.payload}})" /></label>
                           </> : action.type === "call" ? <>
                             <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
                             <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
                             <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
+                          </> : action.type === "ai" ? <>
+                            <label className="form-label">Task mode<select value={action.aiMode || "summarize"} onChange={(event) => updateAction(action.clientKey, { aiMode: event.target.value })}><option value="summarize">Summarize text / document</option><option value="action_items">Extract action items</option><option value="classify">Classify / evaluate input</option><option value="custom">Custom AI prompt</option></select></label>
+                            <label className="form-label">{action.aiMode === "custom" ? "Instruction prompt" : "Focus / criteria"}<input maxLength={1000} value={action.aiPrompt || ""} onChange={(event) => updateAction(action.clientKey, { aiPrompt: event.target.value })} placeholder="Optional instruction" /></label>
+                            <label className="form-label">Input text / document<textarea maxLength={15000} rows={4} value={action.aiInput || ""} onChange={(event) => updateAction(action.clientKey, { aiInput: event.target.value })} placeholder="Paste text, or leave blank to use previous step / webhook payload..." /></label>
+                          </> : action.type === "http" ? <>
+                            <label className="form-label">HTTP Method<select value={action.httpMethod || "GET"} onChange={(event) => updateAction(action.clientKey, { httpMethod: event.target.value })}><option value="GET">GET</option><option value="POST">POST</option><option value="PUT">PUT</option><option value="PATCH">PATCH</option><option value="DELETE">DELETE</option></select></label>
+                            <label className="form-label">URL<input type="url" required maxLength={1000} value={action.httpUrl || ""} onChange={(event) => updateAction(action.clientKey, { httpUrl: event.target.value })} placeholder="https://api.example.com/hook" /></label>
+                            <label className="form-label">Headers JSON<textarea rows={2} maxLength={2000} value={action.httpHeaders || ""} onChange={(event) => updateAction(action.clientKey, { httpHeaders: event.target.value })} placeholder='{"Authorization": "Bearer ..."}' /></label>
+                            {action.httpMethod !== "GET" && <label className="form-label">Request body<textarea rows={3} maxLength={10000} value={action.httpBody || ""} onChange={(event) => updateAction(action.clientKey, { httpBody: event.target.value })} placeholder='{"text": "{{ai_output}}"}' /></label>}
+                          </> : action.type === "condition" ? <>
+                            <label className="form-label">Check value from<select value={action.conditionSource || "last_output"} onChange={(event) => updateAction(action.clientKey, { conditionSource: event.target.value })}><option value="last_output">Previous step output</option><option value="ai_output">AI output</option><option value="http_body">HTTP response</option><option value="trigger_payload">Webhook payload</option></select></label>
+                            <label className="form-label">Operator<select value={action.conditionOperator || "contains"} onChange={(event) => updateAction(action.clientKey, { conditionOperator: event.target.value })}><option value="contains">Contains text</option><option value="not_contains">Does not contain</option><option value="equals">Equals (exact)</option><option value="not_equals">Does not equal</option><option value="not_empty">Is not empty</option></select></label>
+                            {action.conditionOperator !== "not_empty" && <label className="form-label">Match value<input maxLength={500} value={action.conditionValue || ""} onChange={(event) => updateAction(action.clientKey, { conditionValue: event.target.value })} placeholder="e.g. URGENT" /></label>}
                           </> : <>
-                            <label className="form-label">Task mode<select value={action.aiMode || "summarize"} onChange={(event) => updateAction(action.clientKey, { aiMode: event.target.value })}><option value="summarize">Summarize text / document</option><option value="action_items">Extract action items</option><option value="custom">Custom AI prompt</option></select></label>
-                            <label className="form-label">{action.aiMode === "custom" ? "Instruction prompt" : "Focus / extra instruction"}<input maxLength={1000} value={action.aiPrompt || ""} onChange={(event) => updateAction(action.clientKey, { aiPrompt: event.target.value })} placeholder="Optional instruction" /></label>
-                            <label className="form-label">Input text / document<textarea maxLength={15000} rows={4} value={action.aiInput || ""} onChange={(event) => updateAction(action.clientKey, { aiInput: event.target.value })} placeholder="Paste text or notes to summarize..." /></label>
+                            <label className="form-label">Wait duration (seconds)<input type="number" min={1} max={300} value={action.delaySeconds ?? 5} onChange={(event) => updateAction(action.clientKey, { delaySeconds: Number(event.target.value) })} /></label>
                           </>}
                         </article>
                       ))}
                     </div>}
-                    {form.actions.length === 0 && <p className="no-actions-hint">Add an AI Summarize, Email, or Call step.</p>}
+                    {form.actions.length === 0 && <p className="no-actions-hint">Add steps to build your workflow.</p>}
                     <div className="add-action-buttons add-action-buttons-three">
-                      <button type="button" className="add-action-button" onClick={() => addAction("ai")}><Sparkles size={15} />Add AI Summarize</button>
-                      <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add email</button>
-                      <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add call</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("ai")}><Sparkles size={15} />Add AI</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("http")}><Globe size={15} />Add HTTP</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("condition")}><GitBranch size={15} />Add Filter</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("delay")}><Hourglass size={15} />Add Delay</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add Email</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add Call</button>
                     </div>
                   </section>
                 </>
@@ -1045,9 +1145,9 @@ function App() {
 
       {workspaceManagerOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceActionSaving) setWorkspaceManagerOpen(false); }}><section className="modal workspace-manager-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-manager-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-manager-title">Manage workspaces</h2><p className="modal-description">Rename a workspace or remove one you no longer need.</p></div><button className="icon-button" onClick={() => setWorkspaceManagerOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceMessage && <div className="workspace-success" role="status">{workspaceMessage}</div>}{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<div className="workspace-manage-list">{workspaces.filter((workspace) => workspace.isOwner).map((workspace) => <div className="workspace-manage-row" key={workspace.id}><div className="workspace-manage-input"><label className="form-label">Workspace name<input maxLength={60} value={workspaceNames[workspace.id] ?? workspace.name} onChange={(event) => setWorkspaceNames((names) => ({ ...names, [workspace.id]: event.target.value }))} /></label><small>{workspace.workflowCount} workflow{workspace.workflowCount === 1 ? "" : "s"}{workspace.id === activeWorkspace?.id ? " · Current workspace" : ""}</small><div className="workspace-bulk-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Paused")}>Pause all</button><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Active")}>Resume all</button></div></div><button className="secondary-button" disabled={workspaceActionSaving || !(workspaceNames[workspace.id] || "").trim() || (workspaceNames[workspace.id] || "").trim() === workspace.name} onClick={() => renameWorkspace(workspace)}>Save name</button><button className="row-action delete-action" disabled={workspaceActionSaving || ownedWorkspaceCount <= 1} onClick={() => requestWorkspaceDelete(workspace)}>Delete</button></div>)}</div><p className="workspace-limit-note">You can have up to {maxWorkspaces} workspaces. Deleting a workspace moves its workflows into another workspace first.</p><div className="modal-actions"><button className="secondary-button" onClick={() => setWorkspaceManagerOpen(false)}>Close</button><button className="primary-button" onClick={() => { setWorkspaceManagerOpen(false); setWorkspaceName(""); setWorkspaceError(""); setWorkspaceDialogOpen(true); }} disabled={ownedWorkspaceCount >= maxWorkspaces}><Plus size={15} />Create workspace</button></div></section></div>}
 
-      {runResult && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setRunResult(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="run-result-title"><div className="modal-heading"><div><span className="modal-kicker">MANUAL RUN</span><h2 id="run-result-title">{runResult.workflowName}</h2><p className="modal-description">{runResult.message}</p></div><button className="icon-button" onClick={() => setRunResult(null)} aria-label="Close run result"><X size={18} /></button></div><div className="history-list">{runResult.results.map((item, index) => <article className="history-entry" key={`${item.actionId || item.type}-${index}`}><span className={`history-status history-status-${item.status.toLowerCase()}`}>{item.status === "Ready" ? "Call ready" : item.status}</span><div className="history-entry-copy"><strong>{item.type === "email" ? "Email action" : item.type === "call" ? "Phone call" : "AI Summarize"} · {item.recipient || "Step"}</strong>{item.error && <p>{item.error}</p>}{item.output && <pre className="ai-output-preview">{item.output}</pre>}</div></article>)}</div>{runResult.summaryOutput && <div className="run-output-actions"><button type="button" className="secondary-button" onClick={() => { navigator.clipboard?.writeText(runResult.summaryOutput); setCopiedOutput(true); }}><Copy size={14} />{copiedOutput ? "Copied AI output" : "Copy AI output"}</button></div>}<div className="modal-actions"><button className="primary-button" onClick={() => setRunResult(null)}>Done</button></div></section></div>}
+      {runResult && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setRunResult(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="run-result-title"><div className="modal-heading"><div><span className="modal-kicker">MANUAL RUN</span><h2 id="run-result-title">{runResult.workflowName}</h2><p className="modal-description">{runResult.message}</p></div><button className="icon-button" onClick={() => setRunResult(null)} aria-label="Close run result"><X size={18} /></button></div><div className="history-list">{runResult.results.map((item, index) => <article className="history-entry" key={`${item.actionId || item.type}-${index}`}><span className={`history-status history-status-${item.status.toLowerCase()}`}>{item.status === "Ready" ? "Call ready" : item.status}</span><div className="history-entry-copy"><strong>{actionLabel(item.type)} · {item.recipient || "Step"}{Number.isFinite(item.durationMs) ? ` · ${item.durationMs}ms` : ""}</strong>{item.error && <p>{item.error}</p>}{item.output && <pre className="ai-output-preview">{item.output}</pre>}</div></article>)}</div>{runResult.summaryOutput && <div className="run-output-actions"><button type="button" className="secondary-button" onClick={() => { navigator.clipboard?.writeText(runResult.summaryOutput); setCopiedOutput(true); }}><Copy size={14} />{copiedOutput ? "Copied output" : "Copy output"}</button></div>}<div className="modal-actions"><button className="primary-button" onClick={() => setRunResult(null)}>Done</button></div></section></div>}
 
-      {historyWorkflow && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryWorkflow(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><div className="modal-heading"><div><span className="modal-kicker">ACTIVITY</span><h2 id="history-title">Run history</h2><p className="modal-description">Recent activity for “{historyWorkflow.name}”. A call marked opened was handed to your computer’s phone app.</p></div><button className="icon-button" onClick={() => setHistoryWorkflow(null)} aria-label="Close history"><X size={18} /></button></div>{historyLoading ? <div className="history-empty">Loading activity…</div> : historyItems.length === 0 ? <div className="history-empty">No runs have been recorded for this workflow yet.</div> : <div className="history-list">{historyItems.map((entry) => <article className="history-entry" key={entry._id}><span className={`history-status history-status-${entry.status.toLowerCase()}`}>{entry.status === "Ready" ? "Call ready" : entry.status === "Opened" ? "Call opened" : entry.status}</span><div className="history-entry-copy"><strong>{entry.actionType === "email" ? "Email action" : entry.actionType === "call" ? "Phone call" : "AI Summarize"} · {entry.recipient || "No recipient"}{entry.triggerType === "manual" ? " · Manual run" : ""}</strong><small>{entry.triggerType === "manual" ? "Triggered" : "Scheduled"} {formatDateTime(entry.scheduledFor)} · Attempted {formatDateTime(entry.attemptedAt)}</small>{entry.error && <p>{entry.error}</p>}{entry.output && <pre className="ai-output-preview">{entry.output}</pre>}</div></article>)}</div>}<div className="modal-actions"><button className="secondary-button" onClick={() => setHistoryWorkflow(null)}>Close</button></div></section></div>}
+      {historyWorkflow && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryWorkflow(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><div className="modal-heading"><div><span className="modal-kicker">ACTIVITY</span><h2 id="history-title">Run history</h2><p className="modal-description">Recent activity for “{historyWorkflow.name}”. A call marked opened was handed to your computer’s phone app.</p></div><button className="icon-button" onClick={() => setHistoryWorkflow(null)} aria-label="Close history"><X size={18} /></button></div>{historyLoading ? <div className="history-empty">Loading activity…</div> : historyItems.length === 0 ? <div className="history-empty">No runs have been recorded for this workflow yet.</div> : <div className="history-list">{historyItems.map((entry) => <article className="history-entry" key={entry._id}><span className={`history-status history-status-${entry.status.toLowerCase()}`}>{entry.status === "Ready" ? "Call ready" : entry.status === "Opened" ? "Call opened" : entry.status}</span><div className="history-entry-copy"><strong>{actionLabel(entry.actionType)} · {entry.recipient || "No recipient"}{entry.triggerType === "manual" ? " · Manual" : entry.triggerType === "webhook" ? " · Webhook" : ""}{Number.isFinite(entry.durationMs) && entry.durationMs > 0 ? ` · ${entry.durationMs}ms` : ""}</strong><small>{entry.triggerType === "manual" ? "Triggered" : entry.triggerType === "webhook" ? "Webhook" : "Scheduled"} {formatDateTime(entry.scheduledFor)} · Attempted {formatDateTime(entry.attemptedAt)}</small>{entry.error && <p>{entry.error}</p>}{entry.output && <pre className="ai-output-preview">{entry.output}</pre>}</div></article>)}</div>}<div className="modal-actions"><button className="secondary-button" onClick={() => setHistoryWorkflow(null)}>Close</button></div></section></div>}
 
       {workspacePendingDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title"><div className="modal-heading"><div><span className="modal-kicker">DELETE WORKSPACE</span><h2 id="workspace-delete-title">Delete “{workspacePendingDelete.name}”?</h2><p className="modal-description">The workspace will be removed. Its workflows will stay in your account.</p></div><button className="icon-button" onClick={() => setWorkspacePendingDelete(null)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}{workspacePendingDelete.workflowCount > 0 && <label className="form-label">Move {workspacePendingDelete.workflowCount} workflow{workspacePendingDelete.workflowCount === 1 ? "" : "s"} to<select value={workspaceDeleteTarget} onChange={(event) => setWorkspaceDeleteTarget(event.target.value)}>{workspaces.filter((workspace) => workspace.isOwner && workspace.id !== workspacePendingDelete.id).map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>}<div className="modal-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => { setWorkspacePendingDelete(null); setWorkspaceError(""); }}>Cancel</button><button className="primary-button danger-button" disabled={workspaceActionSaving || (workspacePendingDelete.workflowCount > 0 && !workspaceDeleteTarget)} onClick={confirmWorkspaceDelete}>{workspaceActionSaving ? "Deleting…" : "Delete workspace"}</button></div></section></div>}
 

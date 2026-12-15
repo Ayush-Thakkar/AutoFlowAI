@@ -3,7 +3,7 @@ const mongoose = require("mongoose");
 const workflowActionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["email", "call", "ai"],
+    enum: ["email", "call", "ai", "http", "condition", "delay"],
     required: true,
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
@@ -12,16 +12,36 @@ const workflowActionSchema = new mongoose.Schema({
   message: { type: String, trim: true, maxlength: 1000, default: "" },
   aiMode: {
     type: String,
-    enum: ["summarize", "action_items", "custom"],
+    enum: ["summarize", "action_items", "classify", "custom"],
     default: "summarize",
   },
   aiPrompt: { type: String, trim: true, maxlength: 1000, default: "" },
   aiInput: { type: String, trim: true, maxlength: 15000, default: "" },
+  httpMethod: {
+    type: String,
+    enum: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    default: "POST",
+  },
+  httpUrl: { type: String, trim: true, maxlength: 1000, default: "" },
+  httpHeaders: { type: String, trim: true, maxlength: 2000, default: "" },
+  httpBody: { type: String, trim: true, maxlength: 10000, default: "" },
+  conditionSource: {
+    type: String,
+    enum: ["last_output", "ai_output", "http_body", "trigger_payload"],
+    default: "last_output",
+  },
+  conditionOperator: {
+    type: String,
+    enum: ["contains", "not_contains", "equals", "not_equals", "not_empty"],
+    default: "contains",
+  },
+  conditionValue: { type: String, trim: true, maxlength: 500, default: "" },
+  delaySeconds: { type: Number, min: 1, max: 300, default: 5 },
   lastOutput: { type: String, default: "" },
   lastAttemptedFor: { type: Date, default: null },
   executionStatus: {
     type: String,
-    enum: ["Pending", "Processing", "Ready", "Opened", "Sent", "Completed", "Failed"],
+    enum: ["Pending", "Processing", "Ready", "Opened", "Sent", "Completed", "Skipped", "Failed"],
     default: "Pending",
   },
   executionError: { type: String, default: "" },
@@ -58,6 +78,15 @@ const workflowSchema = new mongoose.Schema(
       type: String,
       enum: ["Active", "Paused"],
       default: "Active",
+    },
+    triggerMode: {
+      type: String,
+      enum: ["schedule", "manual", "webhook"],
+      default: "schedule",
+    },
+    webhookToken: {
+      type: String,
+      default: "",
     },
     triggerAt: {
       type: Date,

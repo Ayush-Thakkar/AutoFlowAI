@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 const Workflow = require("../models/Workflow");
 const Workspace = require("../models/Workspace");
@@ -37,6 +38,9 @@ function getWorkflowInput(body) {
   const triggerAt = body.triggerAt || null;
   const recurrence = body.recurrence || "once";
   const timeZone = body.timeZone || "UTC";
+  const triggerMode = ["schedule", "manual", "webhook"].includes(body.triggerMode)
+    ? body.triggerMode
+    : (triggerAt ? "schedule" : "manual");
   const category = typeof body.category === "string" ? body.category.trim() : "General";
   const rawTags = Array.isArray(body.tags) ? body.tags : typeof body.tags === "string" ? body.tags.split(",") : [];
   const tags = [...new Set(rawTags.map((tag) => String(tag).trim().toLowerCase()).filter(Boolean))];
@@ -79,9 +83,23 @@ function getWorkflowInput(body) {
     recipientPhone: (action.recipientPhone || "").trim(),
     subject: (action.subject || "").trim(),
     message: (action.message || "").trim(),
-    aiMode: ["summarize", "action_items", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
+    aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
     aiPrompt: (action.aiPrompt || "").trim(),
     aiInput: (action.aiInput || "").trim(),
+    httpMethod: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "POST").toUpperCase())
+      ? String(action.httpMethod || "POST").toUpperCase()
+      : "POST",
+    httpUrl: (action.httpUrl || "").trim(),
+    httpHeaders: (action.httpHeaders || "").trim(),
+    httpBody: (action.httpBody || "").trim(),
+    conditionSource: ["last_output", "ai_output", "http_body", "trigger_payload"].includes(action.conditionSource)
+      ? action.conditionSource
+      : "last_output",
+    conditionOperator: ["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator)
+      ? action.conditionOperator
+      : "contains",
+    conditionValue: (action.conditionValue || "").trim(),
+    delaySeconds: Math.min(Math.max(Number(action.delaySeconds || 5), 1), 300),
   })) : [];
 
   // Keep workflows created with the old email-reminder form working.
@@ -94,17 +112,26 @@ function getWorkflowInput(body) {
       aiMode: "summarize",
       aiPrompt: "",
       aiInput: "",
+      httpMethod: "POST",
+      httpUrl: "",
+      httpHeaders: "",
+      httpBody: "",
+      conditionSource: "last_output",
+      conditionOperator: "contains",
+      conditionValue: "",
+      delaySeconds: 5,
     });
   }
 
-  if (recurrence !== "once" && !triggerAt) {
+  if (triggerMode === "schedule" && recurrence !== "once" && !triggerAt) {
     const error = new Error("Set a start run time when using a repeat schedule.");
     error.status = 400;
     throw error;
   }
 
-  for (const action of actions) {
-    if (!["email", "call", "ai"].includes(action.type)) {
+  for (let index = 0; index < actions.length; index += 1) {
+    const action = actions[index];
+    if (!["email", "call", "ai", "http", "condition", "delay"].includes(action.type)) {
       const error = new Error("Unsupported workflow action type.");
       error.status = 400;
       throw error;
@@ -124,8 +151,38 @@ function getWorkflowInput(body) {
       error.status = 400;
       throw error;
     }
-    if (action.type === "ai" && !action.aiInput && !action.aiPrompt) {
+    const hasUpstreamData = triggerMode === "webhook" || actions.slice(0, index).some((prev) => prev.type === "http" || prev.type === "ai");
+    if (action.type === "ai" && !action.aiInput && !action.aiPrompt && !hasUpstreamData) {
       const error = new Error("Add text to summarize or a prompt for every AI action.");
+      error.status = 400;
+      throw error;
+    }
+    if (action.type === "http") {
+      let validUrl = false;
+      try {
+        const parsed = new URL(action.httpUrl);
+        validUrl = ["http:", "https:"].includes(parsed.protocol);
+      } catch {
+        validUrl = false;
+      }
+      if (!validUrl) {
+        const error = new Error("Enter a valid http:// or https:// URL for every HTTP Request step.");
+        error.status = 400;
+        throw error;
+      }
+      if (action.httpHeaders) {
+        try {
+          const parsedHeaders = JSON.parse(action.httpHeaders);
+          if (!parsedHeaders || typeof parsedHeaders !== "object" || Array.isArray(parsedHeaders)) throw new Error();
+        } catch {
+          const error = new Error("HTTP headers must be a valid JSON object.");
+          error.status = 400;
+          throw error;
+        }
+      }
+    }
+    if (action.type === "delay" && (!Number.isFinite(action.delaySeconds) || action.delaySeconds < 1 || action.delaySeconds > 300)) {
+      const error = new Error("Delay duration must be between 1 and 300 seconds.");
       error.status = 400;
       throw error;
     }
@@ -139,9 +196,10 @@ function getWorkflowInput(body) {
     category,
     tags,
     status: body.status,
-    triggerAt,
-    recurrence,
-    recurrenceDayOfMonth,
+    triggerMode,
+    triggerAt: triggerMode === "schedule" ? triggerAt : null,
+    recurrence: triggerMode === "schedule" ? recurrence : "once",
+    recurrenceDayOfMonth: triggerMode === "schedule" ? recurrenceDayOfMonth : null,
     timeZone,
     actions,
     ...(visualGraph ? { visualGraph } : {}),
@@ -167,7 +225,9 @@ async function createWorkflow(req, res, next) {
     } else {
       workspace = await ensureDefaultWorkspace(req.user._id);
     }
-    const workflow = await Workflow.create({ ...getWorkflowInput(req.body), owner: req.user._id, workspace: workspace._id });
+    const input = getWorkflowInput(req.body);
+    const webhookToken = input.triggerMode === "webhook" ? crypto.randomBytes(24).toString("hex") : "";
+    const workflow = await Workflow.create({ ...input, webhookToken, owner: req.user._id, workspace: workspace._id });
     workflow._doc.accessRole = "owner";
     res.status(201).json(workflow);
   } catch (error) {
@@ -240,6 +300,14 @@ async function updateWorkflow(req, res, next) {
       aiMode: action.aiMode || "summarize",
       aiPrompt: action.aiPrompt || "",
       aiInput: action.aiInput || "",
+      httpMethod: action.httpMethod || "POST",
+      httpUrl: action.httpUrl || "",
+      httpHeaders: action.httpHeaders || "",
+      httpBody: action.httpBody || "",
+      conditionSource: action.conditionSource || "last_output",
+      conditionOperator: action.conditionOperator || "contains",
+      conditionValue: action.conditionValue || "",
+      delaySeconds: action.delaySeconds || 5,
     })));
     const newActions = JSON.stringify(input.actions);
     if (previousTriggerTime === nextTriggerTime && existingWorkflow.recurrence === input.recurrence && existingWorkflow.timeZone === input.timeZone) {
@@ -254,9 +322,13 @@ async function updateWorkflow(req, res, next) {
       input.actions = existingWorkflow.actions.map((action) => action.toObject());
     }
 
+    const webhookToken = input.triggerMode === "webhook"
+      ? (existingWorkflow.webhookToken || crypto.randomBytes(24).toString("hex"))
+      : "";
+
     const workflow = await Workflow.findOneAndUpdate(
       { _id: req.params.id, owner: existingWorkflow.owner },
-      { ...input, ...(reminderChanged ? { emailSentAt: null } : {}) },
+      { ...input, webhookToken, ...(reminderChanged ? { emailSentAt: null } : {}) },
       { new: true, runValidators: true }
     );
     if (reminderChanged) {
@@ -326,6 +398,8 @@ async function duplicateWorkflow(req, res, next) {
       category: source.category || "General",
       tags: source.tags || [],
       status: "Paused",
+      triggerMode: source.triggerMode || "manual",
+      webhookToken: source.triggerMode === "webhook" ? crypto.randomBytes(24).toString("hex") : "",
       triggerAt: null,
       recurrence: "once",
       timeZone: source.timeZone || "UTC",
@@ -339,12 +413,39 @@ async function duplicateWorkflow(req, res, next) {
         aiMode: action.aiMode || "summarize",
         aiPrompt: action.aiPrompt || "",
         aiInput: action.aiInput || "",
+        httpMethod: action.httpMethod || "POST",
+        httpUrl: action.httpUrl || "",
+        httpHeaders: action.httpHeaders || "",
+        httpBody: action.httpBody || "",
+        conditionSource: action.conditionSource || "last_output",
+        conditionOperator: action.conditionOperator || "contains",
+        conditionValue: action.conditionValue || "",
+        delaySeconds: action.delaySeconds || 5,
       })),
       visualGraph: source.visualGraph || { nodes: [], edges: [] },
     });
     copy._doc.accessRole = "owner";
     res.status(201).json(copy);
   } catch (error) { handleValidationError(error, res, next); }
+}
+
+async function regenerateWebhookToken(req, res, next) {
+  try {
+    if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid workflow ID." });
+    const sharedOwners = await getSharedOwners(req.user._id);
+    const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
+    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...adminOwnerIds] } });
+    if (!workflow) return res.status(404).json({ message: "Workflow not found." });
+    workflow.triggerMode = "webhook";
+    workflow.triggerAt = null;
+    workflow.recurrence = "once";
+    workflow.webhookToken = crypto.randomBytes(24).toString("hex");
+    await workflow.save();
+    workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
+    res.json(workflow);
+  } catch (error) {
+    next(error);
+  }
 }
 
 async function runWorkflowNow(req, res, next) {
@@ -359,7 +460,11 @@ async function runWorkflowNow(req, res, next) {
     }
 
     const runAt = new Date();
-    const { results, summaryOutput } = await executeWorkflow(workflow, { triggerType: "manual", runAt });
+    const { results, summaryOutput } = await executeWorkflow(workflow, {
+      triggerType: "manual",
+      runAt,
+      triggerPayload: req.body?.payload ?? null,
+    });
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
     const failedCount = results.filter((item) => item.status === "Failed").length;
     const message = failedCount
@@ -427,4 +532,4 @@ async function markCallOpened(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, runWorkflowNow, getWorkflowHistory, getReadyCalls, markCallOpened };
+module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, getWorkflowHistory, getReadyCalls, markCallOpened };

@@ -87,3 +87,27 @@
 - Settings includes Profile, Security and Data, Users (Allowed partners), and Notifications sections.
 - Added profile name editing, password changes, and JSON data export.
 - Added a confirmation step before logging out.
+
+## 2026-12-11 — AI Assistant configuration
+
+### API key setup
+- Added the AI provider settings to `BackEnd/.env.example`.
+- Updated the backend setup documentation with the required API key configuration.
+
+### Assistant integration
+- Connected the Workflow Assistant page to the backend chat endpoint.
+- Added handling for workflow drafts returned by the assistant.
+
+## 2026-12-14 — AI actions and workflow canvas
+
+### AI providers and workflow actions
+- Added OpenAI and OpenRouter provider support for the Workflow Assistant and AI workflow actions.
+- Added AI actions for summaries, action items, and custom prompts.
+- Added support for passing AI output to later workflow actions.
+- Recorded action execution statuses, outputs, and errors in workflow history.
+
+### Workflow execution and canvas
+- Added manual workflow execution.
+- Added the workflow canvas view for arranging workflow steps.
+- Added graph utilities and updated the frontend dependencies and styles for the canvas.
+- Updated the backend environment example and setup documentation for provider configuration.

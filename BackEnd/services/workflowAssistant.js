@@ -18,16 +18,27 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     import("zod"),
   ]);
   let model = process.env.OPENAI_AGENT_MODEL || "gpt-4.1-mini";
-  if (providerName === "openrouter") {
-    if (!process.env.OPENROUTER_API_KEY) {
-      throw httpError(503, "Workflow Assistant is not configured yet. Add OPENROUTER_API_KEY to BackEnd/.env and restart the backend.");
+  const compatibleProviders = ["openrouter", "openai-compatible", "kodekey", "kodekloud"];
+  if (compatibleProviders.includes(providerName)) {
+    const apiKey = providerName === "openrouter"
+      ? process.env.OPENROUTER_API_KEY
+      : process.env.AGENT_API_KEY || process.env.KODEKEY_API_KEY;
+    if (!apiKey) {
+      const keyName = providerName === "openrouter" ? "OPENROUTER_API_KEY" : "AGENT_API_KEY";
+      throw httpError(503, `Workflow Assistant is not configured yet. Add ${keyName} to BackEnd/.env and restart the backend.`);
     }
     const provider = new OpenAIProvider({
-      apiKey: process.env.OPENROUTER_API_KEY,
-      baseURL: process.env.AGENT_BASE_URL || "https://openrouter.ai/api/v1",
+      apiKey,
+      baseURL: process.env.AGENT_BASE_URL || (providerName === "openrouter"
+        ? "https://openrouter.ai/api/v1"
+        : "https://api.ai.kodekloud.com/v1"),
       useResponses: false,
     });
-    model = await provider.getModel(process.env.AGENT_MODEL || "openrouter/free");
+    const modelId = process.env.AGENT_MODEL || (providerName === "openrouter" ? "openrouter/free" : "");
+    if (!modelId) {
+      throw httpError(503, "Set AGENT_MODEL to the model ID provided by your AI service.");
+    }
+    model = await provider.getModel(modelId);
   } else if (providerName === "openai") {
     if (!process.env.OPENAI_API_KEY) {
       throw httpError(503, "Workflow Assistant is not configured yet. Set AGENT_PROVIDER=openrouter with OPENROUTER_API_KEY, or configure OPENAI_API_KEY.");
@@ -132,7 +143,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
   const result = await run(agent, input, {
     maxTurns: 6,
     toolExecution: { maxFunctionToolConcurrency: 1 },
-    tracingDisabled: providerName === "openrouter" || process.env.OPENAI_AGENTS_DISABLE_TRACING === "1",
+    tracingDisabled: compatibleProviders.includes(providerName) || process.env.OPENAI_AGENTS_DISABLE_TRACING === "1",
   });
   return { reply: String(result.finalOutput || "I couldn't prepare a response. Please try again."), createdWorkflow };
 }

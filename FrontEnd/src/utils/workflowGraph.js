@@ -10,6 +10,35 @@ export function defaultActionData(type, workflowName) {
     aiMode: "summarize",
     aiPrompt: "",
     aiInput: "",
+    httpMethod: "GET",
+    httpUrl: "",
+    httpHeaders: "",
+    httpBody: "",
+    conditionSource: "last_output",
+    conditionOperator: "contains",
+    conditionValue: "",
+    delaySeconds: 5,
+  };
+}
+
+export function serializeAction(action) {
+  return {
+    type: action.type || action.actionType,
+    recipientEmail: action.recipientEmail || "",
+    recipientPhone: action.recipientPhone || "",
+    subject: action.subject || "",
+    message: action.message || "",
+    aiMode: action.aiMode || "summarize",
+    aiPrompt: action.aiPrompt || "",
+    aiInput: action.aiInput || "",
+    httpMethod: action.httpMethod || "POST",
+    httpUrl: action.httpUrl || "",
+    httpHeaders: action.httpHeaders || "",
+    httpBody: action.httpBody || "",
+    conditionSource: action.conditionSource || "last_output",
+    conditionOperator: action.conditionOperator || "contains",
+    conditionValue: action.conditionValue || "",
+    delaySeconds: Number(action.delaySeconds || 5),
   };
 }
 
@@ -26,6 +55,7 @@ export function buildGraphFromForm(form) {
           type: "triggerNode",
           deletable: false,
           data: {
+            triggerMode: form.triggerMode || (form.triggerAt ? "schedule" : "manual"),
             triggerAt: form.triggerAt || "",
             recurrence: form.recurrence || "once",
             timeZone: form.timeZone || "UTC",
@@ -55,6 +85,7 @@ export function buildGraphFromForm(form) {
       deletable: false,
       position: { x: 40, y: 120 },
       data: {
+        triggerMode: form.triggerMode || (form.triggerAt ? "schedule" : "manual"),
         triggerAt: form.triggerAt || "",
         recurrence: form.recurrence || "once",
         timeZone: form.timeZone || "UTC",
@@ -69,16 +100,11 @@ export function buildGraphFromForm(form) {
     nodes.push({
       id,
       type: "actionNode",
-      position: { x: 310 + index * 270, y: 120 },
+      position: { x: 300 + index * 255, y: 120 },
       data: {
+        ...defaultActionData(action.type, form.name),
+        ...serializeAction(action),
         actionType: action.type,
-        recipientEmail: action.recipientEmail || "",
-        recipientPhone: action.recipientPhone || "",
-        subject: action.subject || "",
-        message: action.message || "",
-        aiMode: action.aiMode || "summarize",
-        aiPrompt: action.aiPrompt || "",
-        aiInput: action.aiInput || "",
       },
     });
     edges.push({
@@ -131,13 +157,120 @@ export function extractOrderedActions(nodes, edges) {
     .filter((node) => node && node.type === "actionNode")
     .map((node) => ({
       clientKey: node.id,
-      type: node.data.actionType,
-      recipientEmail: node.data.recipientEmail || "",
-      recipientPhone: node.data.recipientPhone || "",
-      subject: node.data.subject || "",
-      message: node.data.message || "",
-      aiMode: node.data.aiMode || "summarize",
-      aiPrompt: node.data.aiPrompt || "",
-      aiInput: node.data.aiInput || "",
+      ...serializeAction({ ...node.data, type: node.data.actionType }),
     }));
 }
+
+export const WORKFLOW_TEMPLATES = [
+  {
+    id: "ai-digest",
+    label: "AI Notes → Email",
+    description: "Summarize notes and email the digest",
+    build: (timeZone) => ({
+      name: "AI Notes Digest",
+      description: "Summarize meeting notes and deliver a clean email digest.",
+      category: "Work",
+      tagsText: "ai, summary, email",
+      status: "Active",
+      triggerMode: "manual",
+      triggerAt: "",
+      recurrence: "once",
+      timeZone,
+      actions: [
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("ai", "AI Notes Digest"),
+          aiMode: "summarize",
+          aiPrompt: "Summarize in 3 short bullet points.",
+          aiInput: "Paste your notes or upload a .txt / .md file here.",
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("email", "AI Notes Digest"),
+          subject: "AI Notes Summary",
+          message: "Here is the summary:\n\n{{ai_output}}",
+        },
+      ],
+      visualGraph: { nodes: [], edges: [] },
+    }),
+  },
+  {
+    id: "webhook-triage",
+    label: "Webhook → AI → Alert",
+    description: "Classify incoming webhook JSON & alert if urgent",
+    build: (timeZone) => ({
+      name: "Webhook AI Triage",
+      description: "Receive webhook payload, classify urgency with AI, and email if urgent.",
+      category: "Work",
+      tagsText: "webhook, ai, alert",
+      status: "Active",
+      triggerMode: "webhook",
+      triggerAt: "",
+      recurrence: "once",
+      timeZone,
+      actions: [
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("ai", "Webhook AI Triage"),
+          aiMode: "classify",
+          aiPrompt: "Reply 'URGENT' if this needs immediate attention, otherwise 'NORMAL', followed by a 1-sentence summary.",
+          aiInput: "{{trigger.payload}}",
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("condition", "Webhook AI Triage"),
+          conditionSource: "ai_output",
+          conditionOperator: "contains",
+          conditionValue: "URGENT",
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("email", "Webhook AI Triage"),
+          subject: "Urgent Webhook Alert",
+          message: "AI triage flagged an urgent event:\n\n{{ai_output}}",
+        },
+      ],
+      visualGraph: { nodes: [], edges: [] },
+    }),
+  },
+  {
+    id: "api-monitor",
+    label: "HTTP Check → Filter → Email",
+    description: "Fetch an API endpoint, check response, and send result",
+    build: (timeZone) => ({
+      name: "API Data Digest",
+      description: "Fetch JSON from an API, filter on content, and email the result.",
+      category: "Work",
+      tagsText: "http, api, automation",
+      status: "Active",
+      triggerMode: "manual",
+      triggerAt: "",
+      recurrence: "once",
+      timeZone,
+      actions: [
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("http", "API Data Digest"),
+          httpMethod: "GET",
+          httpUrl: "https://jsonplaceholder.typicode.com/todos/1",
+          httpHeaders: "",
+          httpBody: "",
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("condition", "API Data Digest"),
+          conditionSource: "http_body",
+          conditionOperator: "not_empty",
+          conditionValue: "",
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("email", "API Data Digest"),
+          subject: "API Check Output",
+          message: "API responded with:\n\n{{http.body}}",
+        },
+      ],
+      visualGraph: { nodes: [], edges: [] },
+    }),
+  },
+];
