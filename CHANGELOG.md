@@ -111,3 +111,26 @@
 - Added the workflow canvas view for arranging workflow steps.
 - Added graph utilities and updated the frontend dependencies and styles for the canvas.
 - Updated the backend environment example and setup documentation for provider configuration.
+
+## 2026-12-15 — Canvas, assistant, and appearance updates
+
+### Workflow canvas
+- Added an expanded builder page with the workflow step palette on the left and the canvas filling the remaining space.
+- Kept Email, Call, Delay, AI, HTTP Request, and Condition steps available in the palette.
+- Routed pinch gestures to canvas zoom and prevented them from zooming the browser window.
+- Increased pinch zoom sensitivity on trackpads and touchscreens.
+
+### Workflow Assistant
+- Rendered assistant replies with formatted headings, bold text, lists, and inline code.
+- Enter now sends a message; Shift+Enter inserts a new line.
+- Updated the assistant’s response guidance to favor concise, readable formatting.
+
+### Appearance
+- Added Coffee, Olive, and Orange themes alongside Light and Dark.
+- Applied the new themes to the app and landing page.
+- Kept the selected theme saved between sessions and moved theme selection to Settings → Appearance.
+- Removed the API connection indicator and theme toggle from the top bar.
+
+### Verification
+- `git diff --check` completed without whitespace errors.
+- The app and automated tests were not run.

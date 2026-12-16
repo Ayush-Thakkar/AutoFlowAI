@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -19,6 +19,8 @@ import {
   Globe,
   Hourglass,
   Mail,
+  Maximize2,
+  Minimize2,
   Phone,
   Plus,
   Sparkles,
@@ -142,9 +144,12 @@ function CanvasInner({
   onFormMetaChange,
   webhookUrl,
   onRegenerateWebhook,
+  expanded = false,
+  onExpand,
 }) {
   const wrapperRef = useRef(null);
-  const { screenToFlowPosition } = useReactFlow();
+  const previousTouchDistance = useRef(null);
+  const { screenToFlowPosition, getViewport, setViewport } = useReactFlow();
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const deleteNodeById = useCallback((targetId) => {
@@ -234,6 +239,98 @@ function CanvasInner({
     appendNode(type, position);
   }, [screenToFlowPosition, appendNode]);
 
+  const applyPinchZoom = useCallback((clientX, clientY, factor) => {
+    const viewport = getViewport();
+    const zoom = Math.max(0.5, Math.min(2, viewport.zoom * factor));
+    const point = screenToFlowPosition({ x: clientX, y: clientY });
+    const bounds = wrapperRef.current?.getBoundingClientRect();
+    if (!bounds) return;
+    setViewport({
+      x: clientX - bounds.left - point.x * zoom,
+      y: clientY - bounds.top - point.y * zoom,
+      zoom,
+    });
+  }, [getViewport, screenToFlowPosition, setViewport]);
+
+  useEffect(() => {
+    const page = wrapperRef.current?.closest(".canvas-fullscreen-page")
+      || wrapperRef.current?.closest(".visual-builder-shell");
+    const canvas = wrapperRef.current;
+    if (!page || !canvas) return undefined;
+    let previousGestureScale = 1;
+    const belongsToPage = (event) => page.contains(event.target);
+    const stopBrowserZoom = (event) => {
+      if (!belongsToPage(event)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const onWheel = (event) => {
+      if (!event.ctrlKey || !belongsToPage(event)) return;
+      stopBrowserZoom(event);
+      if (canvas.contains(event.target)) {
+        const isAppleTrackpad = /Mac|iPhone|iPad/.test(navigator.platform || "");
+        applyPinchZoom(event.clientX, event.clientY, Math.pow(2, -event.deltaY * (isAppleTrackpad ? 0.04 : 0.004)));
+      }
+    };
+    const onTouchStart = (event) => {
+      if (!belongsToPage(event) || event.touches.length !== 2) {
+        previousTouchDistance.current = null;
+        return;
+      }
+      const [first, second] = event.touches;
+      previousTouchDistance.current = Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
+    };
+    const onTouchMove = (event) => {
+      if (!belongsToPage(event) || event.touches.length !== 2) return;
+      stopBrowserZoom(event);
+      if (!canvas.contains(event.target) || !previousTouchDistance.current) return;
+      const [first, second] = event.touches;
+      const distance = Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
+      const centerX = (first.clientX + second.clientX) / 2;
+      const centerY = (first.clientY + second.clientY) / 2;
+      applyPinchZoom(centerX, centerY, Math.pow(distance / previousTouchDistance.current, 2));
+      previousTouchDistance.current = distance;
+    };
+    const onTouchEnd = (event) => {
+      if (belongsToPage(event) && event.touches.length < 2) previousTouchDistance.current = null;
+    };
+    const onGestureStart = (event) => {
+      if (!belongsToPage(event)) return;
+      previousGestureScale = 1;
+      stopBrowserZoom(event);
+    };
+    const onGestureChange = (event) => {
+      if (!belongsToPage(event)) return;
+      stopBrowserZoom(event);
+      if (canvas.contains(event.target)) {
+        const bounds = canvas.getBoundingClientRect();
+        applyPinchZoom(event.clientX || bounds.left + bounds.width / 2, event.clientY || bounds.top + bounds.height / 2, Math.pow(event.scale / previousGestureScale, 2));
+      }
+      previousGestureScale = event.scale;
+    };
+    const onGestureEnd = (event) => {
+      if (belongsToPage(event)) stopBrowserZoom(event);
+      previousGestureScale = 1;
+    };
+    const captureNonPassive = { capture: true, passive: false };
+    document.addEventListener("wheel", onWheel, captureNonPassive);
+    document.addEventListener("touchstart", onTouchStart, captureNonPassive);
+    document.addEventListener("touchmove", onTouchMove, captureNonPassive);
+    document.addEventListener("touchend", onTouchEnd, captureNonPassive);
+    document.addEventListener("gesturestart", onGestureStart, captureNonPassive);
+    document.addEventListener("gesturechange", onGestureChange, captureNonPassive);
+    document.addEventListener("gestureend", onGestureEnd, captureNonPassive);
+    return () => {
+      document.removeEventListener("wheel", onWheel, true);
+      document.removeEventListener("touchstart", onTouchStart, true);
+      document.removeEventListener("touchmove", onTouchMove, true);
+      document.removeEventListener("touchend", onTouchEnd, true);
+      document.removeEventListener("gesturestart", onGestureStart, true);
+      document.removeEventListener("gesturechange", onGestureChange, true);
+      document.removeEventListener("gestureend", onGestureEnd, true);
+    };
+  }, [applyPinchZoom]);
+
   const selectedNode = selectedNodeId ? (nodes.find((node) => node.id === selectedNodeId) || null) : null;
   const hasAiNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "ai");
   const hasHttpNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "http");
@@ -274,11 +371,11 @@ function CanvasInner({
   ];
 
   return (
-    <div className="visual-builder-shell">
+    <div className={`visual-builder-shell ${expanded ? "visual-builder-expanded" : ""}`}>
       <div className="visual-palette-bar" aria-label="Workflow steps palette">
         <div className="visual-palette-header">
-          <span className="visual-palette-title">DRAG OR CLICK TO ADD</span>
-          <span className="visual-palette-subhint">Drag onto canvas or click · Connect handles left → right · Click a node to edit</span>
+          <div><span className="visual-palette-title">BUILD YOUR WORKFLOW</span><span className="visual-palette-subhint">Drag a step onto the canvas or click to add it.</span></div>
+          {onExpand && <button type="button" className="secondary-button canvas-expand-button" onClick={onExpand} title={expanded ? "Exit full screen builder" : "Expand builder"}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}{expanded ? "Exit expanded view" : "Expand canvas"}</button>}
         </div>
         <div className="visual-palette-items">
           {Object.entries(NODE_META).map(([type, meta]) => {
@@ -327,6 +424,10 @@ function CanvasInner({
             onDragOver={onDragOver}
             onNodeClick={(_, node) => onSelectNode(node.id)}
             onPaneClick={() => onSelectNode(null)}
+            zoomOnScroll={false}
+            zoomOnPinch
+            panOnScroll
+            panOnDrag
             fitView
             fitViewOptions={{ padding: 0.25 }}
             deleteKeyCode={["Backspace", "Delete"]}
