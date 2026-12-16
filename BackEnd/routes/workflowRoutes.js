@@ -6,6 +6,7 @@ const router = express.Router();
 
 router.use(requireAuth);
 
+router.post("/test-action", workflowController.testWorkflowActionController);
 router.get("/calls/ready", workflowController.getReadyCalls);
 router.post("/calls/:runId/opened", workflowController.markCallOpened);
 router.post("/", workflowController.createWorkflow);

@@ -22,8 +22,10 @@ import {
   Maximize2,
   Minimize2,
   Phone,
+  Play,
   Plus,
   Sparkles,
+  Table2,
   Trash2,
   Upload,
   Webhook,
@@ -36,6 +38,7 @@ const NODE_META = {
   http: { label: "HTTP Request", subtitle: "Call external REST API", icon: Globe },
   condition: { label: "Condition (Filter)", subtitle: "Continue only if matched", icon: GitBranch },
   delay: { label: "Delay / Wait", subtitle: "Pause before next step", icon: Hourglass },
+  table: { label: "Data Table", subtitle: "Read or append table row", icon: Table2 },
   email: { label: "Send Email", subtitle: "Deliver via SMTP", icon: Mail },
   call: { label: "Phone Call", subtitle: "Windows Call Companion", icon: Phone },
 };
@@ -97,6 +100,10 @@ function ActionNode({ id, data, selected }) {
       : `If ${data.conditionSource || "last_output"} ${data.conditionOperator || "contains"} "${data.conditionValue || "..."}"`;
   } else if (data.actionType === "delay") {
     preview = `Wait ${data.delaySeconds || 5} second${Number(data.delaySeconds || 5) === 1 ? "" : "s"}`;
+  } else if (data.actionType === "table") {
+    preview = data.tableSlug
+      ? `${data.tableOperation === "append" ? "Append to" : "Read"} ${data.tableSlug}`
+      : "Choose a Data Table";
   }
 
   return (
@@ -146,6 +153,10 @@ function CanvasInner({
   onRegenerateWebhook,
   expanded = false,
   onExpand,
+  onTestNode,
+  personalVariables = [],
+  personalCredentials = [],
+  personalTables = [],
 }) {
   const wrapperRef = useRef(null);
   const previousTouchDistance = useRef(null);
@@ -368,7 +379,10 @@ function CanvasInner({
     ...(hasAiNode ? ["{{ai_output}}"] : []),
     ...(hasHttpNode ? ["{{http.body}}"] : []),
     ...(isWebhookTrigger ? ["{{trigger.payload}}"] : []),
+    ...personalVariables.slice(0, 4).map((v) => `{{var.${v.key}}}`),
+    ...personalTables.slice(0, 2).map((t) => `{{table.${t.slug}}}`),
   ];
+  const credChips = personalCredentials.slice(0, 4).map((c) => `{{cred.${c.alias}}}`);
 
   return (
     <div className={`visual-builder-shell ${expanded ? "visual-builder-expanded" : ""}`}>
@@ -473,7 +487,7 @@ function CanvasInner({
                   <input
                     type="datetime-local"
                     value={form.triggerAt}
-                    required={form.recurrence !== "once"}
+                    required
                     onChange={(event) => onFormMetaChange({ triggerAt: event.target.value })}
                   />
                 </label>
@@ -542,6 +556,7 @@ function CanvasInner({
                 <div className="inspector-header">
                   <strong>{NODE_META[selectedNode.data.actionType]?.label || "Step"}</strong>
                   <div className="inspector-header-actions">
+                    {onTestNode && <button type="button" className="secondary-button inspector-test-button" onClick={() => onTestNode({ ...selectedNode.data, type: selectedNode.data.actionType })}><Play size={12} />Test step</button>}
                     <button
                       type="button"
                       className="row-action delete-action"
@@ -714,9 +729,23 @@ function CanvasInner({
                     maxLength={2000}
                     value={selectedNode.data.httpHeaders || ""}
                     onChange={(event) => updateSelectedAction({ httpHeaders: event.target.value })}
-                    placeholder='{"Authorization": "Bearer ..."}'
+                    placeholder='{"Authorization": "Bearer {{cred.my_api}}"}'
                   />
                 </label>
+                {credChips.length > 0 && (
+                  <div className="variable-chips">
+                    {credChips.map((token) => (
+                      <button
+                        key={token}
+                        type="button"
+                        className="secondary-button inspector-chip-button"
+                        onClick={() => appendToken("httpHeaders", token)}
+                      >
+                        + {token}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {selectedNode.data.httpMethod !== "GET" && (
                   <>
                     <label className="form-label">
@@ -807,6 +836,70 @@ function CanvasInner({
                 <small className="field-hint">
                   Pauses execution for 1–300 seconds before running the next step.
                 </small>
+              </>
+            )}
+
+            {selectedNode.data.actionType === "table" && (
+              <>
+                <label className="form-label">
+                  Data Table
+                  {personalTables.length > 0 ? (
+                    <select
+                      value={selectedNode.data.tableSlug || ""}
+                      onChange={(event) => updateSelectedAction({ tableSlug: event.target.value })}
+                    >
+                      <option value="">Select a Personal Data Table…</option>
+                      {personalTables.map((table) => (
+                        <option key={table.id} value={table.slug}>{table.name} ({table.slug})</option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      maxLength={60}
+                      value={selectedNode.data.tableSlug || ""}
+                      onChange={(event) => updateSelectedAction({ tableSlug: event.target.value })}
+                      placeholder="Create a table in Personal → Data Tables"
+                    />
+                  )}
+                </label>
+                <label className="form-label">
+                  Operation
+                  <select
+                    value={selectedNode.data.tableOperation || "read"}
+                    onChange={(event) => updateSelectedAction({ tableOperation: event.target.value })}
+                  >
+                    <option value="read">Read recent rows (outputs JSON)</option>
+                    <option value="append">Append new row</option>
+                  </select>
+                </label>
+                {selectedNode.data.tableOperation === "append" && (
+                  <>
+                    <label className="form-label">
+                      Row JSON / Value <small>OPTIONAL</small>
+                      <textarea
+                        rows={3}
+                        maxLength={10000}
+                        value={selectedNode.data.tableRowData || ""}
+                        onChange={(event) => updateSelectedAction({ tableRowData: event.target.value })}
+                        placeholder='{"summary": "{{ai_output}}"} or leave blank to log last output'
+                      />
+                    </label>
+                    {variableChips.length > 0 && (
+                      <div className="variable-chips">
+                        {variableChips.map((token) => (
+                          <button
+                            key={token}
+                            type="button"
+                            className="secondary-button inspector-chip-button"
+                            onClick={() => appendToken("tableRowData", token)}
+                          >
+                            + {token}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
               </>
             )}
               </div>

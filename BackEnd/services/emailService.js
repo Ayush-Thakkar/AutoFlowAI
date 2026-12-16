@@ -1,5 +1,39 @@
 const nodemailer = require("nodemailer");
 
+function escapeHtml(value) {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function markdownInline(value) {
+  return escapeHtml(value)
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+}
+
+function markdownToHtml(markdown) {
+  const blocks = String(markdown || "").trim().split(/\n\s*\n/).filter(Boolean);
+  return blocks.map((block) => {
+    const lines = block.split(/\r?\n/);
+    if (lines.every((line) => /^\s*[-*]\s+/.test(line))) {
+      return `<ul>${lines.map((line) => `<li>${markdownInline(line.replace(/^\s*[-*]\s+/, ""))}</li>`).join("")}</ul>`;
+    }
+    return `<p>${lines.map(markdownInline).join("<br>")}</p>`;
+  }).join("\n");
+}
+
+function markdownToPlainText(markdown) {
+  return String(markdown || "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1");
+}
+
 function isEmailConfigured() {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
@@ -32,11 +66,13 @@ async function sendEmailAction(action, workflow) {
     auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
   });
 
+  const message = String(action.message || "");
   await transporter.sendMail({
     from: process.env.EMAIL_FROM || process.env.SMTP_USER,
     to: action.recipientEmail,
     subject: action.subject || `AutoFlowAI: ${workflow.name}`,
-    text: action.message,
+    text: markdownToPlainText(message),
+    html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#252631">${markdownToHtml(message)}</div>`,
   });
 }
 
@@ -72,4 +108,4 @@ async function sendPartnerAccepted({ email, partnerName }) {
   });
 }
 
-module.exports = { isEmailConfigured, sendWorkflowReminder, sendEmailAction, sendPartnerInvite, sendPartnerAccepted };
+module.exports = { isEmailConfigured, sendWorkflowReminder, sendEmailAction, sendPartnerInvite, sendPartnerAccepted, markdownToHtml, markdownToPlainText };

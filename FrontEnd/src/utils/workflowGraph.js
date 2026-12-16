@@ -2,6 +2,7 @@ import { MarkerType } from "@xyflow/react";
 
 export function defaultActionData(type, workflowName) {
   return {
+    type,
     actionType: type,
     recipientEmail: "",
     recipientPhone: "",
@@ -18,6 +19,9 @@ export function defaultActionData(type, workflowName) {
     conditionOperator: "contains",
     conditionValue: "",
     delaySeconds: 5,
+    tableSlug: "",
+    tableOperation: "read",
+    tableRowData: "",
   };
 }
 
@@ -39,6 +43,9 @@ export function serializeAction(action) {
     conditionOperator: action.conditionOperator || "contains",
     conditionValue: action.conditionValue || "",
     delaySeconds: Number(action.delaySeconds || 5),
+    tableSlug: action.tableSlug || "",
+    tableOperation: action.tableOperation || "read",
+    tableRowData: action.tableRowData || "",
   };
 }
 
@@ -268,6 +275,40 @@ export const WORKFLOW_TEMPLATES = [
           ...defaultActionData("email", "API Data Digest"),
           subject: "API Check Output",
           message: "API responded with:\n\n{{http.body}}",
+        },
+      ],
+      visualGraph: { nodes: [], edges: [] },
+    }),
+  },
+  {
+    id: "escalation-call",
+    label: "Email → Delay → Call",
+    description: "Send an email alert, pause 30 seconds, then queue a Windows desktop call",
+    build: (timeZone) => ({
+      name: "Escalation Alert Chain",
+      description: "Send an initial email notification, wait cleanly, and escalate via phone call.",
+      category: "Follow-up",
+      tagsText: "escalation, email, delay, call",
+      status: "Active",
+      triggerMode: "manual",
+      triggerAt: "",
+      recurrence: "once",
+      timeZone,
+      actions: [
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("email", "Escalation Alert Chain"),
+          subject: "Urgent follow-up required",
+          message: "Please review this alert. If unresolved, a call reminder will trigger shortly.",
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("delay", "Escalation Alert Chain"),
+          delaySeconds: 30,
+        },
+        {
+          clientKey: crypto.randomUUID(),
+          ...defaultActionData("call", "Escalation Alert Chain"),
         },
       ],
       visualGraph: { nodes: [], edges: [] },

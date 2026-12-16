@@ -334,7 +334,7 @@ const ROADMAP_ITEMS = [
   },
 ];
 
-export default function LandingPage({ theme, onToggleTheme, onOpenAuth }) {
+export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWorkspace, signedIn = false }) {
   const [scenarioId, setScenarioId] = useState(HERO_SCENARIOS[0].id);
   const [selectedNodeId, setSelectedNodeId] = useState(HERO_SCENARIOS[0].nodes[1].id);
   const [activeUseCaseId, setActiveUseCaseId] = useState(USE_CASES[0].id);
@@ -347,6 +347,11 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth }) {
   const filteredRoadmap = roadmapFilter === "All"
     ? ROADMAP_ITEMS
     : ROADMAP_ITEMS.filter((item) => item.category === roadmapFilter);
+
+  function continueToWorkspace(mode = "signup") {
+    if (signedIn) onOpenWorkspace?.();
+    else onOpenAuth(mode);
+  }
 
   function selectScenario(nextId) {
     setScenarioId(nextId);
@@ -384,11 +389,11 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth }) {
               {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
               <span>{theme === "light" ? "Dark" : "Light"}</span>
             </button>
-            <button type="button" className="lp-btn-ghost" onClick={() => onOpenAuth("login")}>
-              Sign in
+            <button type="button" className="lp-btn-ghost" onClick={() => signedIn ? onOpenWorkspace?.() : onOpenAuth("login")}>
+              {signedIn ? "Open workspace" : "Sign in"}
             </button>
-            <button type="button" className="lp-btn-primary" onClick={() => onOpenAuth("signup")}>
-              Get started <ArrowRight size={15} />
+            <button type="button" className="lp-btn-primary" onClick={() => continueToWorkspace("signup")}>
+              {signedIn ? "Open workspace" : "Get started"} <ArrowRight size={15} />
             </button>
           </div>
         </header>
@@ -417,7 +422,7 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth }) {
                 <button
                   type="button"
                   className="lp-btn-primary lp-btn-lg"
-                  onClick={() => onOpenAuth("signup")}
+                  onClick={() => continueToWorkspace("signup")}
                 >
                   Start building free <ArrowRight size={16} />
                 </button>
@@ -659,7 +664,7 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth }) {
                   <button
                     type="button"
                     className="lp-btn-primary"
-                    onClick={() => onOpenAuth("signup")}
+                    onClick={() => continueToWorkspace("signup")}
                   >
                     Use this template <ArrowRight size={14} />
                   </button>
@@ -867,14 +872,14 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth }) {
                 <button
                   type="button"
                   className="lp-cta-white"
-                  onClick={() => onOpenAuth("signup")}
+                  onClick={() => continueToWorkspace("signup")}
                 >
                   Create free account <ArrowRight size={15} />
                 </button>
                 <button
                   type="button"
                   className="lp-cta-outline"
-                  onClick={() => onOpenAuth("login")}
+                  onClick={() => continueToWorkspace("login")}
                 >
                   Sign in to workspace
                 </button>

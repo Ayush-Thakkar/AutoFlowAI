@@ -47,6 +47,7 @@ async function processWorkflow(workflow) {
     const now = new Date();
     while (next <= now) next = nextOccurrence(next, workflow.recurrence, workflow.timeZone, workflow.recurrenceDayOfMonth);
     workflow.triggerAt = next;
+    workflow.lastScheduledFor = null;
     workflow.emailSentAt = null;
     for (const action of workflow.actions || []) {
       action.lastAttemptedFor = null;
@@ -72,6 +73,10 @@ async function checkDueWorkflowReminders() {
     });
 
     for (const workflow of dueWorkflows) {
+      const alreadyRanOnce = workflow.recurrence === "once"
+        && workflow.lastScheduledFor
+        && new Date(workflow.lastScheduledFor).getTime() === new Date(workflow.triggerAt).getTime();
+      if (alreadyRanOnce) continue;
       await processWorkflow(workflow);
     }
   } catch (error) {

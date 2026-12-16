@@ -2,6 +2,7 @@ const ExecutionHistory = require("../models/ExecutionHistory");
 const { isEmailConfigured, sendWorkflowReminder, sendEmailAction } = require("./emailService");
 const { runAiAction, renderVariables } = require("./aiService");
 const { runHttpAction } = require("./httpActionService");
+const { loadPersonalContext, runTableAction } = require("./personalContextService");
 
 function sameInstant(first, second) {
   return first && second && new Date(first).getTime() === new Date(second).getTime();
@@ -37,13 +38,14 @@ function evaluateCondition(action, context) {
   return false;
 }
 
-function stepRecipientLabel(action) {
-  if (action.type === "email") return action.recipientEmail;
-  if (action.type === "call") return action.recipientPhone;
+function stepRecipientLabel(action, context = {}) {
+  if (action.type === "email") return renderVariables(action.recipientEmail || "", context).trim();
+  if (action.type === "call") return renderVariables(action.recipientPhone || "", context).trim();
   if (action.type === "ai") return action.aiMode || "summarize";
   if (action.type === "http") return `${action.httpMethod || "POST"} ${action.httpUrl || ""}`.trim();
   if (action.type === "condition") return `${action.conditionSource || "last_output"} ${action.conditionOperator || "contains"}`;
   if (action.type === "delay") return `${action.delaySeconds || 5}s wait`;
+  if (action.type === "table") return `${action.tableOperation || "read"} ${action.tableSlug || "table"}`;
   return action.type;
 }
 
@@ -63,6 +65,32 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
   // The local Windows companion watches for Ready call actions and opens the
   // tel: handler on the user's computer. The server never places the call.
   if (action.type === "call") {
+    const recipientPhone = renderVariables(action.recipientPhone || "", context).trim();
+    if (!/^\+[1-9]\d{7,14}$/.test(recipientPhone)) {
+      const errorMessage = "The rendered call number is invalid. Use an international number such as +14155552671.";
+      action.executionStatus = "Failed";
+      action.executionError = errorMessage;
+      const durationMs = Date.now() - startedAt;
+      await workflow.save();
+      await ExecutionHistory.create({
+        workflow: workflow._id,
+        owner: workflow.owner,
+        workspace: workflow.workspace,
+        actionId: action._id,
+        actionType: "call",
+        triggerType,
+        recipient: recipientPhone,
+        status: "Failed",
+        scheduledFor: runAt,
+        durationMs,
+        error: errorMessage,
+      });
+      return {
+        skipped: false,
+        haltFlow: false,
+        result: { actionId: String(action._id), type: "call", recipient: recipientPhone, status: "Failed", durationMs, error: errorMessage },
+      };
+    }
     const durationMs = Date.now() - startedAt;
     await ExecutionHistory.create({
       workflow: workflow._id,
@@ -71,7 +99,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       actionId: action._id,
       actionType: "call",
       triggerType,
-      recipient: action.recipientPhone,
+      recipient: recipientPhone,
       status: "Ready",
       scheduledFor: runAt,
       durationMs,
@@ -82,7 +110,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       result: {
         actionId: String(action._id),
         type: "call",
-        recipient: action.recipientPhone,
+        recipient: recipientPhone,
         status: "Ready",
         durationMs,
       },
@@ -99,9 +127,13 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       }
       const renderedAction = {
         ...action.toObject(),
+        recipientEmail: renderVariables(action.recipientEmail || "", context).trim(),
         subject: renderVariables(action.subject, context),
         message: renderVariables(action.message, context),
       };
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(renderedAction.recipientEmail)) {
+        throw new Error("The rendered email address is invalid. Check the recipient or variable value.");
+      }
       await sendEmailAction(renderedAction, workflow);
       action.executionStatus = "Sent";
     } else if (action.type === "ai") {
@@ -119,7 +151,10 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       context.httpBody = response.body;
       context.lastOutput = response.body;
     } else if (action.type === "condition") {
-      const matched = evaluateCondition(action, context);
+      const matched = evaluateCondition({
+        ...action.toObject(),
+        conditionValue: renderVariables(action.conditionValue || "", context),
+      }, context);
       if (matched) {
         outputText = "Condition matched — continuing workflow.";
         action.lastOutput = outputText;
@@ -136,6 +171,12 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       outputText = `Waited ${seconds} second${seconds === 1 ? "" : "s"}.`;
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
+    } else if (action.type === "table") {
+      const tableResult = await runTableAction(action, workflow.owner, context);
+      outputText = tableResult.output;
+      action.lastOutput = outputText;
+      action.executionStatus = "Completed";
+      context.lastOutput = outputText;
     }
   } catch (error) {
     action.executionStatus = "Failed";
@@ -144,7 +185,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
   }
 
   const durationMs = Date.now() - startedAt;
-  const recipientLabel = stepRecipientLabel(action);
+  const recipientLabel = stepRecipientLabel(action, context);
 
   await workflow.save();
   await ExecutionHistory.create({
@@ -179,6 +220,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
 
 async function executeWorkflow(workflow, { triggerType = "scheduled", runAt = new Date(), triggerPayload = null } = {}) {
   const results = [];
+  const personalContext = await loadPersonalContext(workflow.owner);
   const context = {
     triggerType,
     triggerPayloadText: serializePayload(triggerPayload),
@@ -187,15 +229,47 @@ async function executeWorkflow(workflow, { triggerType = "scheduled", runAt = ne
     httpStatus: "",
     lastOutput: "",
     workflowName: workflow.name,
+    ...personalContext,
   };
 
   if (workflow.actions?.length) {
-    for (const action of workflow.actions) {
+    for (let actionIndex = 0; actionIndex < workflow.actions.length; actionIndex += 1) {
+      const action = workflow.actions[actionIndex];
       const outcome = await runSingleAction(workflow, action, { triggerType, runAt, context });
       if (!outcome.skipped && outcome.result) {
         results.push(outcome.result);
       }
       if (outcome.haltFlow) {
+        const reason = "Not run because an earlier condition did not match.";
+        const skippedActions = workflow.actions.slice(actionIndex + 1);
+        for (const skippedAction of skippedActions) {
+          if (triggerType === "scheduled") skippedAction.lastAttemptedFor = workflow.triggerAt;
+          skippedAction.executionStatus = "Skipped";
+          skippedAction.executionError = reason;
+          await ExecutionHistory.create({
+            workflow: workflow._id,
+            owner: workflow.owner,
+            workspace: workflow.workspace,
+            actionId: skippedAction._id,
+            actionType: skippedAction.type,
+            triggerType,
+            recipient: stepRecipientLabel(skippedAction, context),
+            status: "Skipped",
+            scheduledFor: runAt,
+            output: reason,
+            error: "",
+          });
+          results.push({
+            actionId: String(skippedAction._id),
+            type: skippedAction.type,
+            recipient: stepRecipientLabel(skippedAction, context),
+            status: "Skipped",
+            durationMs: 0,
+            output: reason,
+            error: "",
+          });
+        }
+        if (skippedActions.length) await workflow.save();
         break;
       }
     }
@@ -256,9 +330,10 @@ async function executeWorkflow(workflow, { triggerType = "scheduled", runAt = ne
   }
 
   workflow.lastRunAt = new Date();
+  if (triggerType === "scheduled") workflow.lastScheduledFor = runAt;
   await workflow.save();
 
   return { results, summaryOutput: context.aiOutput || context.lastOutput };
 }
 
-module.exports = { executeWorkflow };
+module.exports = { executeWorkflow, evaluateCondition };

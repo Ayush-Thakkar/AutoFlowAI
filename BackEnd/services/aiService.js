@@ -47,7 +47,7 @@ function buildSystemInstruction(mode, customPrompt) {
 
 function renderVariables(text, context = {}) {
   if (!text) return "";
-  return String(text)
+  let rendered = String(text)
     .replaceAll("{{ai_output}}", context.aiOutput || "")
     .replaceAll("{{http.body}}", context.httpBody || "")
     .replaceAll("{{http.status}}", context.httpStatus ? String(context.httpStatus) : "")
@@ -55,6 +55,28 @@ function renderVariables(text, context = {}) {
     .replaceAll("{{trigger.type}}", context.triggerType || "")
     .replaceAll("{{last_output}}", context.lastOutput || "")
     .replaceAll("{{workflow.name}}", context.workflowName || "");
+
+  rendered = rendered.replace(/\{\{var\.([A-Za-z0-9_]+)\}\}/g, (_, key) => (
+    context.variables && Object.prototype.hasOwnProperty.call(context.variables, key)
+      ? String(context.variables[key] ?? "")
+      : ""
+  ));
+
+  rendered = rendered.replace(/\{\{cred\.([a-z0-9_-]+)\}\}/gi, (_, alias) => {
+    const key = String(alias).toLowerCase();
+    return context.credentials && Object.prototype.hasOwnProperty.call(context.credentials, key)
+      ? String(context.credentials[key] ?? "")
+      : "";
+  });
+
+  rendered = rendered.replace(/\{\{table\.([a-z0-9_-]+)\}\}/gi, (_, slug) => {
+    const key = String(slug).toLowerCase();
+    return context.tables && Object.prototype.hasOwnProperty.call(context.tables, key)
+      ? String(context.tables[key] ?? "")
+      : "";
+  });
+
+  return rendered;
 }
 
 async function runAiAction(action, context = {}) {
@@ -106,4 +128,4 @@ async function runAiAction(action, context = {}) {
   return output;
 }
 
-module.exports = { runAiAction, renderVariables };
+module.exports = { runAiAction, renderVariables, getAiConfig };

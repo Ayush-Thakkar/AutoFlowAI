@@ -134,3 +134,36 @@
 ### Verification
 - `git diff --check` completed without whitespace errors.
 - The app and automated tests were not run.
+
+## 2026-12-16 — Workflow evaluation and execution hardening
+
+### Workflow builder and testing
+- Kept the landing page as the initial screen, including when a saved session is restored; users explicitly open their workspace from there.
+- Added Editor, Evaluator, and Executioner stages to the workflow builder.
+- Added independent single-step tests for email, phone handoff, AI, HTTP, conditions, delays, and data tables, with test results recorded separately from full workflow history.
+- Data Table append tests now preview the row without changing stored table data.
+
+### Workflow execution and assistant consistency
+- Rendered reusable variables in email and phone recipients and condition match values during full runs, matching step-test behavior.
+- Updated assistant-driven workflow edits to reset changed schedule/action execution state and cancel queued calls, consistent with normal workflow edits.
+- Recorded downstream steps as `Skipped` when a condition stops a run, and prevented completed one-time schedules from being processed repeatedly by the scheduler.
+- Applied the Personal Hub's data-table limits to assistant table creation and row appends.
+- Tightened assistant guidance so it distinguishes tool-confirmed operations from assumptions and does not claim live external information without access.
+- Required a run time whenever a workflow uses a scheduled trigger.
+- Converted AI Markdown emphasis in email bodies to escaped HTML formatting while retaining a plain-text alternative.
+
+### Documentation
+- Updated the project, backend, and frontend READMEs to cover current triggers, workflow steps, Personal Hub, and builder stages.
+- Documented the optional stable `CREDENTIALS_KEY` setting and its impact on existing encrypted credentials.
+
+### Appearance
+- Updated the Olive theme palette to deeper olive, sage, and muted gold tones, with matching landing button and call-to-action colors.
+- Fixed Coffee theme search and filter controls where the generic input background created dark strips behind text.
+- Extended Coffee theme styling across the app, settings, profile menu, workflow editor, assistant, templates, Personal panels, and landing page to replace bright white surfaces and text with Coffee palette colors.
+- Kept Olive, Orange, Light, and Dark theme styles isolated so the Coffee and Olive refinements do not affect other themes.
+
+### Verification
+- `npm run lint` passed with only the pre-existing `App.jsx` hook dependency warning.
+- `npm run build` passed.
+- Visually verified Coffee theme styling on the landing page, workflows, templates, assistant, Personal, workflow editor, profile menu, and settings screens.
+- Automated tests and app build were not run.

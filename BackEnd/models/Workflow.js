@@ -3,7 +3,7 @@ const mongoose = require("mongoose");
 const workflowActionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["email", "call", "ai", "http", "condition", "delay"],
+    enum: ["email", "call", "ai", "http", "condition", "delay", "table"],
     required: true,
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
@@ -37,6 +37,9 @@ const workflowActionSchema = new mongoose.Schema({
   },
   conditionValue: { type: String, trim: true, maxlength: 500, default: "" },
   delaySeconds: { type: Number, min: 1, max: 300, default: 5 },
+  tableSlug: { type: String, trim: true, lowercase: true, maxlength: 60, default: "" },
+  tableOperation: { type: String, enum: ["read", "append"], default: "read" },
+  tableRowData: { type: String, trim: true, maxlength: 10000, default: "" },
   lastOutput: { type: String, default: "" },
   lastAttemptedFor: { type: Date, default: null },
   executionStatus: {
@@ -119,6 +122,10 @@ const workflowSchema = new mongoose.Schema(
       edges: { type: [mongoose.Schema.Types.Mixed], default: [] },
     },
     lastRunAt: {
+      type: Date,
+      default: null,
+    },
+    lastScheduledFor: {
       type: Date,
       default: null,
     },

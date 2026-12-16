@@ -4,8 +4,12 @@ const Workflow = require("../models/Workflow");
 const Workspace = require("../models/Workspace");
 const { ensureDefaultWorkspace } = require("../services/workspaceService");
 const ExecutionHistory = require("../models/ExecutionHistory");
+const NodeTestExecution = require("../models/NodeTestExecution");
 const { getSharedOwners } = require("../services/sharedAccessService");
 const { executeWorkflow } = require("../services/workflowExecutionService");
+const { testWorkflowAction, summarizeTestedStep } = require("../services/actionTestService");
+
+const actionTestsByUser = new Map();
 
 function isValidId(id) {
   return mongoose.isValidObjectId(id);
@@ -100,6 +104,9 @@ function getWorkflowInput(body) {
       : "contains",
     conditionValue: (action.conditionValue || "").trim(),
     delaySeconds: Math.min(Math.max(Number(action.delaySeconds || 5), 1), 300),
+    tableSlug: (action.tableSlug || "").trim().toLowerCase(),
+    tableOperation: action.tableOperation === "append" ? "append" : "read",
+    tableRowData: (action.tableRowData || "").trim(),
   })) : [];
 
   // Keep workflows created with the old email-reminder form working.
@@ -120,28 +127,31 @@ function getWorkflowInput(body) {
       conditionOperator: "contains",
       conditionValue: "",
       delaySeconds: 5,
+      tableSlug: "",
+      tableOperation: "read",
+      tableRowData: "",
     });
   }
 
-  if (triggerMode === "schedule" && recurrence !== "once" && !triggerAt) {
-    const error = new Error("Set a start run time when using a repeat schedule.");
+  if (triggerMode === "schedule" && !triggerAt) {
+    const error = new Error("Set a run time when using a scheduled trigger.");
     error.status = 400;
     throw error;
   }
 
   for (let index = 0; index < actions.length; index += 1) {
     const action = actions[index];
-    if (!["email", "call", "ai", "http", "condition", "delay"].includes(action.type)) {
+    if (!["email", "call", "ai", "http", "condition", "delay", "table"].includes(action.type)) {
       const error = new Error("Unsupported workflow action type.");
       error.status = 400;
       throw error;
     }
-    if (action.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(action.recipientEmail)) {
+    if (action.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(action.recipientEmail) && !/\{\{.+\}\}/.test(action.recipientEmail)) {
       const error = new Error("Enter a valid email address for the email action.");
       error.status = 400;
       throw error;
     }
-    if (action.type === "call" && !/^\+[1-9]\d{7,14}$/.test(action.recipientPhone)) {
+    if (action.type === "call" && !/^\+[1-9]\d{7,14}$/.test(action.recipientPhone) && !/\{\{.+\}\}/.test(action.recipientPhone)) {
       const error = new Error("Enter the call recipient's phone number in international format, such as +14155552671.");
       error.status = 400;
       throw error;
@@ -183,6 +193,11 @@ function getWorkflowInput(body) {
     }
     if (action.type === "delay" && (!Number.isFinite(action.delaySeconds) || action.delaySeconds < 1 || action.delaySeconds > 300)) {
       const error = new Error("Delay duration must be between 1 and 300 seconds.");
+      error.status = 400;
+      throw error;
+    }
+    if (action.type === "table" && !action.tableSlug) {
+      const error = new Error("Choose a Data Table for every Data Table step.");
       error.status = 400;
       throw error;
     }
@@ -308,6 +323,9 @@ async function updateWorkflow(req, res, next) {
       conditionOperator: action.conditionOperator || "contains",
       conditionValue: action.conditionValue || "",
       delaySeconds: action.delaySeconds || 5,
+      tableSlug: action.tableSlug || "",
+      tableOperation: action.tableOperation || "read",
+      tableRowData: action.tableRowData || "",
     })));
     const newActions = JSON.stringify(input.actions);
     if (previousTriggerTime === nextTriggerTime && existingWorkflow.recurrence === input.recurrence && existingWorkflow.timeZone === input.timeZone) {
@@ -328,7 +346,7 @@ async function updateWorkflow(req, res, next) {
 
     const workflow = await Workflow.findOneAndUpdate(
       { _id: req.params.id, owner: existingWorkflow.owner },
-      { ...input, webhookToken, ...(reminderChanged ? { emailSentAt: null } : {}) },
+      { ...input, webhookToken, ...(reminderChanged ? { emailSentAt: null, lastScheduledFor: null } : {}) },
       { new: true, runValidators: true }
     );
     if (reminderChanged) {
@@ -421,6 +439,9 @@ async function duplicateWorkflow(req, res, next) {
         conditionOperator: action.conditionOperator || "contains",
         conditionValue: action.conditionValue || "",
         delaySeconds: action.delaySeconds || 5,
+        tableSlug: action.tableSlug || "",
+        tableOperation: action.tableOperation || "read",
+        tableRowData: action.tableRowData || "",
       })),
       visualGraph: source.visualGraph || { nodes: [], edges: [] },
     });
@@ -472,6 +493,75 @@ async function runWorkflowNow(req, res, next) {
       : `Workflow "${workflow.name}" ran successfully.`;
     res.json({ message, workflow, results, summaryOutput });
   } catch (error) {
+    next(error);
+  }
+}
+
+async function testWorkflowActionController(req, res, next) {
+  const startedAt = Date.now();
+  const action = req.body?.action;
+  const sampleInput = typeof req.body?.sampleInput === "string" ? req.body.sampleInput : "";
+  const workflowName = typeof req.body?.workflowName === "string" && req.body.workflowName.trim()
+    ? req.body.workflowName.trim().slice(0, 100)
+    : "Workflow draft";
+  const workflowId = isValidId(req.body?.workflowId) ? req.body.workflowId : null;
+  const workspaceId = isValidId(req.body?.workspaceId) ? req.body.workspaceId : null;
+
+  try {
+    const userKey = String(req.user._id);
+    const now = Date.now();
+    const recentTests = (actionTestsByUser.get(userKey) || []).filter((time) => now - time < 60_000);
+    if (recentTests.length >= 10) {
+      return res.status(429).json({ message: "Please wait a minute before testing more workflow steps." });
+    }
+
+    if (sampleInput.length > 15000) return res.status(400).json({ message: "Test input cannot exceed 15,000 characters." });
+
+    recentTests.push(now);
+    actionTestsByUser.set(userKey, recentTests);
+    const result = await testWorkflowAction(action, {
+      sampleInput,
+      workflowName,
+      userId: req.user._id,
+    });
+
+    await NodeTestExecution.create({
+      owner: req.user._id,
+      workspace: workspaceId,
+      workflow: workflowId,
+      workflowName,
+      actionType: action.type,
+      stepSummary: summarizeTestedStep(action).slice(0, 240),
+      sampleInput: sampleInput.slice(0, 2000),
+      status: result.status,
+      output: String(result.output || "").slice(0, 4000),
+      error: "",
+      durationMs: result.durationMs,
+      testedAt: new Date(),
+    });
+
+    res.json(result);
+  } catch (error) {
+    if (action?.type && ["email", "call", "ai", "http", "condition", "delay", "table"].includes(action.type)) {
+      try {
+        await NodeTestExecution.create({
+          owner: req.user._id,
+          workspace: workspaceId,
+          workflow: workflowId,
+          workflowName,
+          actionType: action.type,
+          stepSummary: summarizeTestedStep(action).slice(0, 240),
+          sampleInput: sampleInput.slice(0, 2000),
+          status: "Failed",
+          output: "",
+          error: String(error.message || "Node test failed").slice(0, 1000),
+          durationMs: Date.now() - startedAt,
+          testedAt: new Date(),
+        });
+      } catch {
+        // Ignore logging failure so the original error propagates cleanly.
+      }
+    }
     next(error);
   }
 }
@@ -532,4 +622,4 @@ async function markCallOpened(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, getWorkflowHistory, getReadyCalls, markCallOpened };
+module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened };

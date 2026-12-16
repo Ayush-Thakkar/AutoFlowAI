@@ -19,7 +19,7 @@ router.post("/chat", async (req, res, next) => {
     }
     const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12) : [];
     const validHistory = history.every((item) =>
-      item && ["user", "assistant"].includes(item.role) && typeof item.content === "string" && item.content.length <= 2000
+      item && ["user", "assistant"].includes(item.role) && typeof item.content === "string" && item.content.length <= 6000
     );
     if (!validHistory) return res.status(400).json({ message: "Conversation history is invalid." });
     const result = await chatWithWorkflowAssistant({

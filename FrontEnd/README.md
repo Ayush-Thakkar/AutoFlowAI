@@ -1,8 +1,8 @@
 # AutoFlow AI frontend
 
-React and Vite app with account signup/login and a private workflow dashboard. Each signed-in account sees only its own workflows. Workflows can contain separate email and phone-call actions, and the selected light or dark theme is saved in the browser.
+React and Vite app with a public landing page, account signup/login, a private workflow dashboard, collaboration, and a saved five-theme appearance setting. Workflows support AI, HTTP, condition, delay, data table, email, and phone-call steps, with manual, scheduled, and webhook triggers.
 
-Schedule a workflow and add email actions, call actions, or both. Email delivery requires SMTP settings. For automatic opening of due calls on Windows, install the optional companion in `../CallCompanion/`. The companion opens the `tel:` handler; Phone Link or the device may still ask for call confirmation, and carrier charges may apply.
+The builder has three stages: **Editor** designs a workflow, **Evaluator** tests an individual step, and **Executioner** runs a saved workflow and shows its run history. A Personal Hub manages registered credentials, variables, data tables, step-test history, and Autofix. Email delivery requires SMTP settings. For automatic opening of due calls on Windows, install the optional companion in `../CallCompanion/`. The companion opens the `tel:` handler; Phone Link or the device may still ask for call confirmation, and carrier charges may apply.
 
 ## Setup
 
@@ -11,6 +11,6 @@ Schedule a workflow and add email actions, call actions, or both. Email delivery
 3. Configure and start the backend and MongoDB by following `../BackEnd/README.md`.
 4. Run `npm run dev` and open the Vite URL printed in the terminal.
 
-New visitors land on signup. They can switch to sign in from the same page. After signup or login, the app opens the account's private workflow list. The backend must have `FRONTEND_ORIGIN` set to the frontend's exact origin so the browser can use the HTTP-only session cookie.
+The landing page is the first screen, including when a previous session is available. Visitors can open sign-in or signup from there. After authentication, the app opens the account's private workflows. The backend must have `FRONTEND_ORIGIN` set to the frontend's exact origin so the browser can use the HTTP-only session cookie.
 
 Use `npm run build` to create a production build and `npm run lint` to check the frontend source.

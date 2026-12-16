@@ -1,6 +1,6 @@
 # AutoFlow AI backend
 
-An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD, and scheduled actions. Email actions are sent by the backend; call actions become ready at their scheduled time for the optional Windows call companion to open on the user's PC.
+An Express and MongoDB API for account signup/login, workspaces, collaboration, and workflow execution. Workflow runs can include AI, HTTP, condition, delay, data-table, email, and call steps. Email actions are sent by the backend; call actions are handed to the optional Windows companion.
 
 ## MVC structure
 
@@ -9,10 +9,13 @@ An Express and MongoDB API for account signup/login, owner-scoped workflow CRUD,
 - `models/Workspace.js` groups a user's workflows into separate spaces.
 - `models/User.js` stores account details, password hashes, notification preferences, and allowed collaborators.
 - `models/PartnerInvite.js` stores hashed, expiring collaborator invitation tokens.
+- `models/Credential.js`, `models/Variable.js`, and `models/DataTable.js` store per-account integration credentials, reusable values, and tabular data. Credential and secret-variable contents are excluded from normal query results; credentials are encrypted at rest.
+- `models/NodeTestExecution.js` stores individual-step evaluator results separately from full workflow run history.
 - `controllers/workflowController.js` handles request validation and CRUD operations.
 - `controllers/workspaceController.js` lists, creates, renames, deletes, and resolves workspaces.
 - `controllers/authController.js` handles signup, login, logout, and current-user requests.
 - `controllers/settingsController.js` handles profile/password changes, notification preferences, and collaborator access.
+- `controllers/personalController.js` manages registered credentials, node-test history, variables, data tables, and Autofix requests.
 - `routes/workflowRoutes.js` maps API paths to controller functions.
 - `routes/workspaceRoutes.js` maps authenticated workspace API paths.
 - `middleware/requireAuth.js` verifies the signed-in user before protected operations.
@@ -30,9 +33,10 @@ You need Node.js and MongoDB (local or Atlas). SMTP settings are optional and ar
 2. Copy `.env.example` to `.env`.
 3. Set `MONGODB_URI` to your local MongoDB URL or Atlas connection string.
 4. Generate a private session secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` and put its output in `AUTH_SECRET`. Never commit the value in `.env`.
-5. Set `FRONTEND_ORIGIN` to the exact frontend origin printed by Vite (usually `http://localhost:5173`).
-6. To enable email actions and invitations, fill in `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS`. `EMAIL_FROM` is optional and defaults to `SMTP_USER`.
-7. Start the API with `npm run dev`. It listens at `http://localhost:5000`.
+5. For saved credentials, optionally set a separate random `CREDENTIALS_KEY` and keep it stable. If omitted, the encryption key is derived from `AUTH_SECRET`; changing that secret later makes credentials encrypted with the old key unreadable. Do not add or change `CREDENTIALS_KEY` on an existing database without migrating the saved credentials.
+6. Set `FRONTEND_ORIGIN` to the exact frontend origin printed by Vite (usually `http://localhost:5173`).
+7. To enable email actions and invitations, fill in `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS`. `EMAIL_FROM` is optional and defaults to `SMTP_USER`.
+8. Start the API with `npm run dev`. It listens at `http://localhost:5000`.
 
 Passwords are stored as salted scrypt hashes, never as plain text. Login uses a signed, HTTP-only cookie that expires after seven days. Workflow endpoints require that cookie. Owners see their own workflows; invited members can view shared workflows, while admins can edit/delete them and manage partner access. The frontend sends cookies over the configured CORS origin. For a production frontend/API hosted on separate sites, use HTTPS, set `NODE_ENV=production`, and set `COOKIE_SAME_SITE=none`; for local development, keep `COOKIE_SAME_SITE=lax`.
 
@@ -46,7 +50,7 @@ The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to c
 - `tags`: up to 10 short labels that can be searched from the workflow list.
 - `status`: `Active` or `Paused`, defaults to `Active`.
 - `triggerAt`: date/time when workflow actions should run.
-- `actions`: an array of independent `email` or `call` actions. Email actions have a recipient, subject, and message. Call actions have an international-format phone number. They become ready at the scheduled time and are opened by the local Windows companion through a `tel:` link.
+- `actions`: an ordered array of `ai`, `http`, `condition`, `delay`, `table`, `email`, or `call` steps. Intermediate steps can pass results into later steps. Email actions have a recipient, subject, and message. Call actions have an international-format phone number; scheduled calls are handed to the local Windows companion through a `tel:` link.
 - `recurrence`: `once` (default), `daily`, `weekly`, or `monthly`.
 - `timeZone`: IANA timezone used to keep recurring runs at the same local clock time (the frontend uses the browser timezone).
 - `notificationEmail` and `emailSentAt`: retained for compatibility with older workflow records.
@@ -81,6 +85,7 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 | `PATCH` | `/api/workspaces/:id/workflows/status` | Set every workflow in a workspace to `Active` or `Paused` |
 | `GET` | `/api/workspaces/:id` | Get an accessible workspace |
 | `POST` | `/api/workflows` | Create a workflow in the `workspaceId` included in its body |
+| `POST` | `/api/workflows/test-action` | Test one email, call, AI, HTTP, condition, delay, or table action without a full workflow run; results appear in node-test history |
 | `GET` | `/api/workflows?workspaceId=...` | List workflows in one accessible workspace; omit the parameter to list all accessible workflows |
 | `GET` | `/api/workflows/:id/history` | List the 100 latest action outcomes for an accessible workflow |
 | `POST` | `/api/workflows/:id/duplicate` | Copy a workflow into an owned workspace as a paused, unscheduled draft |
@@ -90,6 +95,13 @@ Only Active workflows run scheduled actions. Paused workflows wait until activat
 | `GET` | `/api/workflows/:id` | Get one workflow |
 | `PUT` | `/api/workflows/:id` | Update a workflow |
 | `DELETE` | `/api/workflows/:id` | Delete a workflow |
+| `POST` | `/api/webhooks/:id/:token` | Trigger an active webhook workflow with a JSON payload |
+| `POST` | `/api/agent/chat` | Ask the authenticated Workflow Assistant to answer questions or use its workspace tools |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/personal/credentials...` | Manage registered integration credentials; secret values are returned masked |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/personal/variables...` | Manage reusable variables and secret variables |
+| `GET`, `POST`, `PATCH`, `DELETE` | `/api/personal/tables...` | Manage data tables and rows |
+| `GET`, `DELETE` | `/api/personal/executions` | Read or clear individual-step test history |
+| `GET`, `POST` | `/api/personal/autofix...` | Find failed workflows, request an AI diagnosis, and apply a reviewed fix |
 
 Collaboration invitations are delivered by email and appear in the recipient's in-app Notifications inbox after they sign in (or create an account with the invited email). The recipient explicitly accepts or rejects. A rejected invite cannot be resent by that account owner for seven days unless the recipient unblocks the sender in Notifications. Unblocking clears the cooldown but does not send another invitation.
 
