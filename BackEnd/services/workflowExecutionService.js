@@ -1,8 +1,11 @@
+const crypto = require("crypto");
 const ExecutionHistory = require("../models/ExecutionHistory");
+const WorkflowExecutionLock = require("../models/WorkflowExecutionLock");
 const { isEmailConfigured, sendWorkflowReminder, sendEmailAction } = require("./emailService");
 const { runAiAction, renderVariables } = require("./aiService");
+const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
-const { loadPersonalContext, runTableAction } = require("./personalContextService");
+const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
 
 function sameInstant(first, second) {
   return first && second && new Date(first).getTime() === new Date(second).getTime();
@@ -23,6 +26,7 @@ function evaluateCondition(action, context) {
   const source = action.conditionSource || "last_output";
   let sourceValue = context.lastOutput || "";
   if (source === "ai_output") sourceValue = context.aiOutput || "";
+  if (source === "agent_output") sourceValue = context.agentOutput || "";
   if (source === "http_body") sourceValue = context.httpBody || "";
   if (source === "trigger_payload") sourceValue = context.triggerPayloadText || "";
 
@@ -42,10 +46,12 @@ function stepRecipientLabel(action, context = {}) {
   if (action.type === "email") return renderVariables(action.recipientEmail || "", context).trim();
   if (action.type === "call") return renderVariables(action.recipientPhone || "", context).trim();
   if (action.type === "ai") return action.aiMode || "summarize";
+  if (action.type === "agent") return action.agentModel || "default model";
   if (action.type === "http") return `${action.httpMethod || "POST"} ${action.httpUrl || ""}`.trim();
   if (action.type === "condition") return `${action.conditionSource || "last_output"} ${action.conditionOperator || "contains"}`;
   if (action.type === "delay") return `${action.delaySeconds || 5}s wait`;
   if (action.type === "table") return `${action.tableOperation || "read"} ${action.tableSlug || "table"}`;
+  if (action.type === "value") return `${action.valueOperation || "set"} ${action.valueKey || "value"}`;
   return action.type;
 }
 
@@ -119,6 +125,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
 
   let outputText = "";
   let haltFlow = false;
+  let toolTrace = [];
 
   try {
     if (action.type === "email") {
@@ -141,6 +148,18 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
       context.aiOutput = outputText;
+      context.lastOutput = outputText;
+    } else if (action.type === "agent") {
+      const agentResult = await runAgentAction(action, context, {
+        ownerId: workflow.owner,
+        workspaceId: workflow.workspace,
+        workflowId: workflow._id,
+      });
+      outputText = agentResult.output;
+      toolTrace = agentResult.trace || [];
+      action.lastOutput = outputText;
+      action.executionStatus = "Completed";
+      context.agentOutput = outputText;
       context.lastOutput = outputText;
     } else if (action.type === "http") {
       const response = await runHttpAction(action, context);
@@ -177,6 +196,12 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
       context.lastOutput = outputText;
+    } else if (action.type === "value") {
+      const valueResult = await runValueAction(action, { ownerId: workflow.owner, workspaceId: workflow.workspace, context });
+      outputText = valueResult.output;
+      action.lastOutput = outputText;
+      action.executionStatus = "Completed";
+      context.lastOutput = outputText;
     }
   } catch (error) {
     action.executionStatus = "Failed";
@@ -201,6 +226,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
     durationMs,
     output: outputText,
     error: action.executionError,
+    ...(action.type === "agent" ? { toolTrace } : {}),
   });
 
   return {
@@ -214,21 +240,43 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       durationMs,
       output: outputText,
       error: action.executionError,
+      ...(toolTrace.length ? { toolTrace } : {}),
     },
   };
 }
 
-async function executeWorkflow(workflow, { triggerType = "scheduled", runAt = new Date(), triggerPayload = null } = {}) {
+async function executeWorkflowUnlocked(workflow, {
+  triggerType = "scheduled",
+  runAt = new Date(),
+  triggerPayload = null,
+  triggerMessage = null,
+  triggerSessionId = null,
+} = {}) {
   const results = [];
   const personalContext = await loadPersonalContext(workflow.owner);
+  const payloadObject = triggerPayload && typeof triggerPayload === "object" && !Array.isArray(triggerPayload) ? triggerPayload : null;
+  const resolvedMessage = triggerMessage !== null && triggerMessage !== undefined
+    ? String(triggerMessage)
+    : typeof triggerPayload === "string"
+      ? triggerPayload
+      : typeof payloadObject?.message === "string" ? payloadObject.message : "";
+  const resolvedSessionId = triggerSessionId !== null && triggerSessionId !== undefined
+    ? String(triggerSessionId)
+    : typeof payloadObject?.sessionId === "string" ? payloadObject.sessionId : "";
   const context = {
     triggerType,
     triggerPayloadText: serializePayload(triggerPayload),
+    triggerMessage: resolvedMessage,
+    triggerSessionId: resolvedSessionId,
     aiOutput: "",
+    agentOutput: "",
     httpBody: "",
     httpStatus: "",
     lastOutput: "",
     workflowName: workflow.name,
+    ownerId: workflow.owner,
+    workspaceId: workflow.workspace,
+    values: {},
     ...personalContext,
   };
 
@@ -333,7 +381,53 @@ async function executeWorkflow(workflow, { triggerType = "scheduled", runAt = ne
   if (triggerType === "scheduled") workflow.lastScheduledFor = runAt;
   await workflow.save();
 
-  return { results, summaryOutput: context.aiOutput || context.lastOutput };
+  return { results, summaryOutput: context.agentOutput || context.aiOutput || context.lastOutput };
 }
 
-module.exports = { executeWorkflow, evaluateCondition };
+async function acquireWorkflowExecutionLock(workflowId) {
+  const token = crypto.randomUUID();
+  const now = new Date();
+  try {
+    await WorkflowExecutionLock.findOneAndUpdate(
+      { _id: workflowId, $or: [{ expiresAt: { $lte: now } }, { expiresAt: { $exists: false } }] },
+      { $set: { token, expiresAt: new Date(now.getTime() + 60000) } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (error) {
+    if (error.code === 11000) {
+      const busyError = new Error("This workflow is already running. Wait for the current run to finish.");
+      busyError.status = 409;
+      busyError.code = "WORKFLOW_ALREADY_RUNNING";
+      throw busyError;
+    }
+    throw error;
+  }
+
+  const heartbeat = setInterval(() => {
+    WorkflowExecutionLock.updateOne(
+      { _id: workflowId, token },
+      { $set: { expiresAt: new Date(Date.now() + 60000) } }
+    ).catch((error) => console.error(`Could not renew workflow execution lock: ${error.message}`));
+  }, 15000);
+  heartbeat.unref?.();
+  return { token, heartbeat };
+}
+
+async function releaseWorkflowExecutionLock(workflowId, lock) {
+  clearInterval(lock.heartbeat);
+  await WorkflowExecutionLock.deleteOne({ _id: workflowId, token: lock.token });
+}
+
+async function executeWorkflow(workflow, options = {}) {
+  const lock = await acquireWorkflowExecutionLock(workflow._id);
+  try {
+    const result = await executeWorkflowUnlocked(workflow, options);
+    if (typeof options.onComplete === "function") await options.onComplete(result);
+    return result;
+  } finally {
+    try { await releaseWorkflowExecutionLock(workflow._id, lock); }
+    catch (error) { console.error(`Could not release workflow execution lock: ${error.message}`); }
+  }
+}
+
+module.exports = { executeWorkflow, evaluateCondition, acquireWorkflowExecutionLock, releaseWorkflowExecutionLock };

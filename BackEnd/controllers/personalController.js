@@ -4,7 +4,7 @@ const Credential = require("../models/Credential");
 const Variable = require("../models/Variable");
 const DataTable = require("../models/DataTable");
 const NodeTestExecution = require("../models/NodeTestExecution");
-const { encryptSecret, maskSecret } = require("../services/cryptoService");
+const { encryptSecret, decryptSecret, maskSecret } = require("../services/cryptoService");
 const { isEmailConfigured } = require("../services/emailService");
 const { getAiConfig } = require("../services/aiService");
 const { getWorkflowInput } = require("./workflowController");
@@ -59,9 +59,10 @@ function getPlatformCapabilities() {
       id: "call_companion",
       platform: "Windows Call Companion",
       nodeType: "call",
-      configured: true,
+      configured: null,
+      statusLabel: "Local app",
       account: "Signed in via local DPAPI Windows helper",
-      detail: "Uses your AutoFlowAI account credentials saved in %LOCALAPPDATA%\\AutoFlowAI\\CallCompanion",
+      detail: "The API cannot verify whether the Windows companion is installed or running. Check its status on this PC.",
     },
   ];
 }
@@ -223,7 +224,14 @@ async function clearNodeExecutions(req, res, next) {
 // --- Variables ---
 async function listVariables(req, res, next) {
   try {
-    const vars = await Variable.find({ owner: req.user._id }).select("+value").sort({ key: 1 }).lean();
+    const vars = await Variable.find({ owner: req.user._id }).select("+value +encryptedValue").sort({ key: 1 });
+    for (const variable of vars) {
+      if (variable.isSecret && !variable.encryptedValue && variable.value) {
+        variable.encryptedValue = encryptSecret(variable.value);
+        variable.value = "";
+        await variable.save();
+      }
+    }
     res.json(
       vars.map((item) => ({
         id: String(item._id),
@@ -252,7 +260,8 @@ async function createVariable(req, res, next) {
     const created = await Variable.create({
       owner: req.user._id,
       key,
-      value,
+      value: isSecret ? "" : value,
+      encryptedValue: isSecret ? encryptSecret(value) : "",
       maskedPreview: isSecret ? maskSecret(value) : value,
       description,
       isSecret,
@@ -275,15 +284,24 @@ async function createVariable(req, res, next) {
 async function updateVariable(req, res, next) {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: "Invalid variable ID." });
-    const variable = await Variable.findOne({ _id: req.params.id, owner: req.user._id }).select("+value");
+    const variable = await Variable.findOne({ _id: req.params.id, owner: req.user._id }).select("+value +encryptedValue");
     if (!variable) return res.status(404).json({ message: "Variable not found." });
 
     if (typeof req.body?.description === "string") variable.description = req.body.description.trim();
-    if (typeof req.body?.isSecret === "boolean") variable.isSecret = req.body.isSecret;
-    if (typeof req.body?.value === "string" && (!variable.isSecret || req.body.value !== "")) {
-      variable.value = req.body.value;
+    const nextIsSecret = typeof req.body?.isSecret === "boolean" ? req.body.isSecret : variable.isSecret;
+    let currentValue = variable.isSecret
+      ? (variable.encryptedValue ? decryptSecret(variable.encryptedValue) : variable.value || "")
+      : variable.value || "";
+    if (typeof req.body?.value === "string" && (!variable.isSecret || req.body.value !== "")) currentValue = req.body.value;
+    variable.isSecret = nextIsSecret;
+    if (nextIsSecret) {
+      variable.encryptedValue = encryptSecret(currentValue);
+      variable.value = "";
+    } else {
+      variable.value = currentValue;
+      variable.encryptedValue = "";
     }
-    variable.maskedPreview = variable.isSecret ? maskSecret(variable.value) : variable.value;
+    variable.maskedPreview = variable.isSecret ? maskSecret(currentValue) : currentValue;
     await variable.save();
 
     res.json({

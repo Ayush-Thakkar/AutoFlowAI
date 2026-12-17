@@ -9,7 +9,7 @@ An Express and MongoDB API for account signup/login, workspaces, collaboration, 
 - `models/Workspace.js` groups a user's workflows into separate spaces.
 - `models/User.js` stores account details, password hashes, notification preferences, and allowed collaborators.
 - `models/PartnerInvite.js` stores hashed, expiring collaborator invitation tokens.
-- `models/Credential.js`, `models/Variable.js`, and `models/DataTable.js` store per-account integration credentials, reusable values, and tabular data. Credential and secret-variable contents are excluded from normal query results; credentials are encrypted at rest.
+- `models/Credential.js`, `models/Variable.js`, `models/DataTable.js`, and `models/StoredValue.js` store per-account credentials, reusable variables and tables, and workspace-scoped workflow values. Credential and secret-variable contents are excluded from normal query results and encrypted at rest.
 - `models/NodeTestExecution.js` stores individual-step evaluator results separately from full workflow run history.
 - `controllers/workflowController.js` handles request validation and CRUD operations.
 - `controllers/workspaceController.js` lists, creates, renames, deletes, and resolves workspaces.
@@ -30,10 +30,14 @@ An Express and MongoDB API for account signup/login, workspaces, collaboration, 
 You need Node.js and MongoDB (local or Atlas). SMTP settings are optional and are required for email workflow actions and collaborator invitations. Signup and login use an `AUTH_SECRET` for signed, HTTP-only session cookies.
 
 1. Install dependencies with `npm install`.
-2. Copy `.env.example` to `.env`.
+2. In PowerShell, copy the example only if you do not already have a local `.env`:
+
+   ```powershell
+   if (!(Test-Path .env)) { Copy-Item .env.example .env } else { Write-Host ".env already exists; keeping it." }
+   ```
 3. Set `MONGODB_URI` to your local MongoDB URL or Atlas connection string.
 4. Generate a private session secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` and put its output in `AUTH_SECRET`. Never commit the value in `.env`.
-5. For saved credentials, optionally set a separate random `CREDENTIALS_KEY` and keep it stable. If omitted, the encryption key is derived from `AUTH_SECRET`; changing that secret later makes credentials encrypted with the old key unreadable. Do not add or change `CREDENTIALS_KEY` on an existing database without migrating the saved credentials.
+5. For saved credentials and secret variables, optionally set a separate random `CREDENTIALS_KEY` and keep it stable. If omitted, the encryption key is derived from `AUTH_SECRET`; changing that secret later makes encrypted values unreadable. Do not add or change `CREDENTIALS_KEY` on an existing database without migrating saved secrets.
 6. Set `FRONTEND_ORIGIN` to the exact frontend origin printed by Vite (usually `http://localhost:5173`).
 7. To enable email actions and invitations, fill in `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, and `SMTP_PASS`. `EMAIL_FROM` is optional and defaults to `SMTP_USER`.
 8. Start the API with `npm run dev`. It listens at `http://localhost:5000`.
@@ -50,7 +54,7 @@ The scheduler checks every minute by default. Set `EMAIL_CHECK_INTERVAL_MS` to c
 - `tags`: up to 10 short labels that can be searched from the workflow list.
 - `status`: `Active` or `Paused`, defaults to `Active`.
 - `triggerAt`: date/time when workflow actions should run.
-- `actions`: an ordered array of `ai`, `http`, `condition`, `delay`, `table`, `email`, or `call` steps. Intermediate steps can pass results into later steps. Email actions have a recipient, subject, and message. Call actions have an international-format phone number; scheduled calls are handed to the local Windows companion through a `tel:` link.
+- `actions`: an ordered array of `ai`, `http`, `condition`, `delay`, `table`, `value`, `email`, or `call` steps. Data Tables can read recent rows, append one row, or append up to 100 JSON object rows per run (500 total rows per table). Store Value can set, get, or delete a typed value within the workflow's workspace; later steps can reference it with `{{value.key}}`. Email actions have a recipient, subject, and message. Call actions have an international-format phone number; scheduled calls are handed to the local Windows companion through a `tel:` link.
 - `recurrence`: `once` (default), `daily`, `weekly`, or `monthly`.
 - `timeZone`: IANA timezone used to keep recurring runs at the same local clock time (the frontend uses the browser timezone).
 - `notificationEmail` and `emailSentAt`: retained for compatibility with older workflow records.

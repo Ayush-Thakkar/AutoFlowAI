@@ -40,22 +40,25 @@ function nextOccurrence(triggerAt, recurrence, timeZone, recurrenceDayOfMonth) {
 }
 
 async function processWorkflow(workflow) {
-  await executeWorkflow(workflow, { triggerType: "scheduled", runAt: workflow.triggerAt });
-
-  if (["daily", "weekly", "monthly"].includes(workflow.recurrence)) {
-    let next = nextOccurrence(workflow.triggerAt, workflow.recurrence, workflow.timeZone, workflow.recurrenceDayOfMonth);
-    const now = new Date();
-    while (next <= now) next = nextOccurrence(next, workflow.recurrence, workflow.timeZone, workflow.recurrenceDayOfMonth);
-    workflow.triggerAt = next;
-    workflow.lastScheduledFor = null;
-    workflow.emailSentAt = null;
-    for (const action of workflow.actions || []) {
-      action.lastAttemptedFor = null;
-      action.executionStatus = "Pending";
-      action.executionError = "";
-    }
-    await workflow.save();
-  }
+  await executeWorkflow(workflow, {
+    triggerType: "scheduled",
+    runAt: workflow.triggerAt,
+    onComplete: async () => {
+      if (!["daily", "weekly", "monthly"].includes(workflow.recurrence)) return;
+      let next = nextOccurrence(workflow.triggerAt, workflow.recurrence, workflow.timeZone, workflow.recurrenceDayOfMonth);
+      const now = new Date();
+      while (next <= now) next = nextOccurrence(next, workflow.recurrence, workflow.timeZone, workflow.recurrenceDayOfMonth);
+      workflow.triggerAt = next;
+      workflow.lastScheduledFor = null;
+      workflow.emailSentAt = null;
+      for (const action of workflow.actions || []) {
+        action.lastAttemptedFor = null;
+        action.executionStatus = "Pending";
+        action.executionError = "";
+      }
+      await workflow.save();
+    },
+  });
 }
 
 async function checkDueWorkflowReminders() {
@@ -77,7 +80,12 @@ async function checkDueWorkflowReminders() {
         && workflow.lastScheduledFor
         && new Date(workflow.lastScheduledFor).getTime() === new Date(workflow.triggerAt).getTime();
       if (alreadyRanOnce) continue;
-      await processWorkflow(workflow);
+      try {
+        await processWorkflow(workflow);
+      } catch (error) {
+        if (error.code === "WORKFLOW_ALREADY_RUNNING") continue;
+        throw error;
+      }
     }
   } catch (error) {
     console.error(`Could not check due workflow actions: ${error.message}`);

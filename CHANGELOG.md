@@ -167,3 +167,49 @@
 - `npm run build` passed.
 - Visually verified Coffee theme styling on the landing page, workflows, templates, assistant, Personal, workflow editor, profile menu, and settings screens.
 - Automated tests and app build were not run.
+
+## 2026-12-17 — Workflow canvas and data consistency fixes
+
+### Workflow canvas
+- Preserved all workflow nodes and connections when saving instead of silently truncating large canvases.
+- Restricted connections to a sequential flow and added backend validation to reject branches, loops, and invalid connections, matching the current workflow execution model.
+
+### Agent memory and table data
+- Scoped default Agent memory to the current chat session so separate chats do not share conversation history.
+- Made `{{table.slug}}` use the latest 50 rows, consistent with the Data Table read step.
+
+### Workspace deletion
+- Moved workspace stored values before moving workflows so a failed workflow move can be safely retried without losing those values.
+
+### Verification
+- Automated tests and database-backed workspace recovery were not run.
+
+### AI Agent workflow action
+- Added an `agent` workflow action to the canvas palette and form builder.
+- Added configurable model override, instructions, input, tools, memory, output format, and maximum turns.
+- Added runtime tools for HTTP requests, Data Table read/append, and Stored Value get/set/delete.
+- Added optional buffer memory scoped by owner, workspace, workflow, and memory key, with a 30-day expiry.
+- Disabled memory persistence during isolated step tests.
+- Exposed agent results to later steps through `{{agent_output}}` and `{{last_output}}`.
+- Added `agent_output` as a condition source.
+- Recorded agent tool traces in execution history and displayed them in run results, chat replies, history, and step tests.
+
+### Optional triggers and chat workflows
+- Made workflow triggers optional; new blank workflows start without a trigger.
+- Added add/remove support for the standard Trigger and the new On Chat Message Received trigger.
+- Limited each workflow to one trigger and restored manual mode when the trigger is removed.
+- Added `POST /api/workflows/:id/chat` with authentication, workflow access checks, active-status validation, and chat session context.
+- Added a workflow chat dialog and chat execution history labels.
+- Added `{{trigger.message}}` and `{{trigger.sessionId}}` support for chat-triggered workflows.
+- Kept trigger-free workflows runnable through manual Run now.
+
+### Workflow integration
+- Updated templates, workflow duplication, Workflow Assistant schemas, autofix handling, and backend validation for Agent steps and chat triggers.
+- Added frontend and backend validation for Agent configuration and chat-triggered workflows.
+- Added theme-safe styling for Agent nodes, trigger palette items, chat dialogs, and tool traces.
+
+### Verification
+- Frontend lint and production build passed.
+- Backend syntax checks passed on modified files.
+- Scripted graph serialization, agent runtime, tool-loop, JSON validation, and API smoke tests passed.
+- UI styling was not visually tested.

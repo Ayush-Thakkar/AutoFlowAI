@@ -1,6 +1,9 @@
 const mongoose = require("mongoose");
 const Workspace = require("../models/Workspace");
 const Workflow = require("../models/Workflow");
+const StoredValue = require("../models/StoredValue");
+const PartnerInvite = require("../models/PartnerInvite");
+const User = require("../models/User");
 const { ensureDefaultWorkspace } = require("../services/workspaceService");
 const { getSharedOwners } = require("../services/sharedAccessService");
 
@@ -60,19 +63,48 @@ async function deleteWorkspace(req, res, next) {
 
     const workflowCount = await Workflow.countDocuments({ workspace: workspace._id, owner: req.user._id });
     let movedCount = 0;
+    let target = null;
     if (workflowCount > 0) {
       const targetId = req.body?.moveToWorkspaceId;
       if (!mongoose.isValidObjectId(targetId) || String(targetId) === String(workspace._id)) {
         return res.status(400).json({ message: "Choose another workspace to move these workflows into." });
       }
-      const target = await Workspace.findOne({ _id: targetId, owner: req.user._id });
+      target = await Workspace.findOne({ _id: targetId, owner: req.user._id });
       if (!target) return res.status(400).json({ message: "Workflows can only be moved into one of your own workspaces." });
+      const sourceKeys = await StoredValue.find({ owner: req.user._id, workspace: workspace._id }).select("key").lean();
+      if (sourceKeys.length) {
+        const collisions = await StoredValue.find({ owner: req.user._id, workspace: target._id, key: { $in: sourceKeys.map(({ key }) => key) } }).select("key").lean();
+        if (collisions.length) {
+          return res.status(409).json({ message: `Cannot move workspace data because these stored-value keys already exist in the destination: ${collisions.map(({ key }) => key).join(", ")}. Rename or remove the duplicates first.` });
+        }
+      }
+      // Move stored values first. If moving workflows then fails, a retry can
+      // still finish the move because the values are already safe in target.
+      await StoredValue.updateMany({ owner: req.user._id, workspace: workspace._id }, { $set: { workspace: target._id } });
       const result = await Workflow.updateMany({ workspace: workspace._id, owner: req.user._id }, { $set: { workspace: target._id } });
       movedCount = result.modifiedCount;
+    } else {
+      await StoredValue.deleteMany({ owner: req.user._id, workspace: workspace._id });
     }
 
+    await PartnerInvite.deleteMany({ owner: req.user._id, workspace: workspace._id });
+    const owner = await User.findById(req.user._id);
+    if (owner) {
+      const firstWorkspace = await Workspace.findOne({ owner: owner._id }).sort({ createdAt: 1 }).select("_id").lean();
+      for (let index = owner.allowedPartners.length - 1; index >= 0; index -= 1) {
+        const partner = owner.allowedPartners[index];
+        if (!(partner.workspaceIds || []).length) {
+          if (String(firstWorkspace?._id || "") === String(workspace._id)) owner.allowedPartners.splice(index, 1);
+          continue;
+        }
+        partner.workspaceIds = partner.workspaceIds.filter((id) => String(id) !== String(workspace._id));
+        partner.workspaceRoles = (partner.workspaceRoles || []).filter((entry) => String(entry.workspace) !== String(workspace._id));
+        if (!partner.workspaceIds.length) owner.allowedPartners.splice(index, 1);
+      }
+      await owner.save();
+    }
     await Workspace.deleteOne({ _id: workspace._id, owner: req.user._id });
-    res.json({ message: movedCount ? `Workspace deleted. ${movedCount} workflow(s) moved.` : "Empty workspace deleted.", movedCount });
+    res.json({ message: movedCount ? `Workspace deleted. ${movedCount} workflow(s) and their stored values moved.` : "Empty workspace and its stored values deleted.", movedCount });
   } catch (error) { next(error); }
 }
 

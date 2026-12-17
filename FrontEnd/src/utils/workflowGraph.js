@@ -1,5 +1,14 @@
 import { MarkerType } from "@xyflow/react";
 
+export const AGENT_TOOL_OPTIONS = [
+  { value: "http_request", label: "HTTP Request" },
+  { value: "table_read", label: "Data Table Read" },
+  { value: "table_append", label: "Data Table Append" },
+  { value: "value_get", label: "Stored Value Get" },
+  { value: "value_set", label: "Stored Value Set" },
+  { value: "value_delete", label: "Stored Value Delete" },
+];
+
 export function defaultActionData(type, workflowName) {
   return {
     type,
@@ -11,6 +20,15 @@ export function defaultActionData(type, workflowName) {
     aiMode: "summarize",
     aiPrompt: "",
     aiInput: "",
+    agentModel: "",
+    agentInstructions: "",
+    agentInput: "",
+    agentTools: [],
+    agentMemoryMode: "none",
+    agentMemoryKey: "",
+    agentMemoryWindow: 10,
+    agentOutputFormat: "text",
+    agentMaxTurns: 5,
     httpMethod: "GET",
     httpUrl: "",
     httpHeaders: "",
@@ -22,6 +40,10 @@ export function defaultActionData(type, workflowName) {
     tableSlug: "",
     tableOperation: "read",
     tableRowData: "",
+    valueOperation: "set",
+    valueKey: "",
+    valueType: "text",
+    valueData: "",
   };
 }
 
@@ -35,6 +57,15 @@ export function serializeAction(action) {
     aiMode: action.aiMode || "summarize",
     aiPrompt: action.aiPrompt || "",
     aiInput: action.aiInput || "",
+    agentModel: action.agentModel || "",
+    agentInstructions: action.agentInstructions || "",
+    agentInput: action.agentInput || "",
+    agentTools: Array.isArray(action.agentTools) ? action.agentTools : [],
+    agentMemoryMode: action.agentMemoryMode === "buffer" ? "buffer" : "none",
+    agentMemoryKey: action.agentMemoryKey || "",
+    agentMemoryWindow: Number(action.agentMemoryWindow || 10),
+    agentOutputFormat: action.agentOutputFormat === "json" ? "json" : "text",
+    agentMaxTurns: Number(action.agentMaxTurns || 5),
     httpMethod: action.httpMethod || "POST",
     httpUrl: action.httpUrl || "",
     httpHeaders: action.httpHeaders || "",
@@ -46,80 +77,110 @@ export function serializeAction(action) {
     tableSlug: action.tableSlug || "",
     tableOperation: action.tableOperation || "read",
     tableRowData: action.tableRowData || "",
+    valueOperation: action.valueOperation || "set",
+    valueKey: action.valueKey || "",
+    valueType: action.valueType || "text",
+    valueData: action.valueData || "",
   };
 }
 
-export function buildGraphFromForm(form) {
+function isTriggerNode(node) {
+  return node.type === "triggerNode" || node.type === "chatTriggerNode" || node.id === "trigger" || node.id === "chat-trigger";
+}
+
+function triggerNodeFor(form, mode) {
+  const triggerMode = mode || form.triggerMode || (form.triggerAt ? "schedule" : "manual");
+  if (triggerMode === "chat") {
+    return {
+      id: "chat-trigger",
+      type: "chatTriggerNode",
+      deletable: true,
+      position: { x: 40, y: 120 },
+      data: { triggerMode: "chat", triggerAt: "", recurrence: "once", timeZone: form.timeZone || "UTC" },
+    };
+  }
+  return {
+    id: "trigger",
+    type: "triggerNode",
+    deletable: true,
+    position: { x: 40, y: 120 },
+    data: {
+      triggerMode,
+      triggerAt: form.triggerAt || "",
+      recurrence: form.recurrence || "once",
+      timeZone: form.timeZone || "UTC",
+    },
+  };
+}
+
+export function buildGraphFromForm(form, options = {}) {
   const savedNodes = form.visualGraph?.nodes;
   const savedEdges = form.visualGraph?.edges;
 
   if (Array.isArray(savedNodes) && savedNodes.length > 0) {
+    const idMap = new Map();
     const nodes = savedNodes.map((node) => {
-      if (node.id === "trigger" || node.type === "triggerNode") {
+      if (isTriggerNode(node)) {
+        const mode = form.triggerMode || node.data?.triggerMode || (form.triggerAt ? "schedule" : "manual");
+        const isChat = node.type === "chatTriggerNode" || node.id === "chat-trigger" || mode === "chat";
+        const trigger = triggerNodeFor(form, isChat ? "chat" : mode);
+        if (node.id !== trigger.id) idMap.set(node.id, trigger.id);
         return {
           ...node,
-          id: "trigger",
-          type: "triggerNode",
-          deletable: false,
-          data: {
-            triggerMode: form.triggerMode || (form.triggerAt ? "schedule" : "manual"),
-            triggerAt: form.triggerAt || "",
-            recurrence: form.recurrence || "once",
-            timeZone: form.timeZone || "UTC",
-          },
+          id: trigger.id,
+          type: trigger.type,
+          deletable: true,
+          data: trigger.data,
         };
       }
+      const actionType = node.data?.actionType || node.data?.type || "email";
       return {
         ...node,
         type: "actionNode",
         data: {
-          ...defaultActionData(node.data?.actionType || "email", form.name),
+          ...defaultActionData(actionType, form.name),
           ...node.data,
+          actionType,
         },
       };
     });
     const edges = (savedEdges || []).map((edge) => ({
       ...edge,
+      source: idMap.get(edge.source) || edge.source,
+      target: idMap.get(edge.target) || edge.target,
       markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
     }));
     return { nodes, edges };
   }
 
-  const nodes = [
-    {
-      id: "trigger",
-      type: "triggerNode",
-      deletable: false,
-      position: { x: 40, y: 120 },
-      data: {
-        triggerMode: form.triggerMode || (form.triggerAt ? "schedule" : "manual"),
-        triggerAt: form.triggerAt || "",
-        recurrence: form.recurrence || "once",
-        timeZone: form.timeZone || "UTC",
-      },
-    },
-  ];
+  const triggerMode = form.triggerMode || (form.triggerAt ? "schedule" : "manual");
+  const includeTrigger = options.includeTrigger !== undefined
+    ? options.includeTrigger
+    : Boolean((form.actions || []).length || triggerMode !== "manual");
+  const nodes = includeTrigger ? [triggerNodeFor(form, triggerMode)] : [];
   const edges = [];
-  let previousId = "trigger";
+  let previousId = includeTrigger ? nodes[0].id : null;
 
   (form.actions || []).forEach((action, index) => {
     const id = action.clientKey || `step-${index + 1}`;
     nodes.push({
       id,
       type: "actionNode",
-      position: { x: 300 + index * 255, y: 120 },
+      position: { x: (previousId ? 300 : 60) + index * 255, y: 120 },
       data: {
         ...defaultActionData(action.type, form.name),
         ...serializeAction(action),
         actionType: action.type,
       },
     });
-    edges.push({
-      id: `edge-${previousId}-${id}`,
-      source: previousId,
-      target: id,
-      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-    });
+    if (previousId) {
+      edges.push({
+        id: `edge-${previousId}-${id}`,
+        source: previousId,
+        target: id,
+        markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+      });
+    }
     previousId = id;
   });
 
@@ -129,33 +190,42 @@ export function buildGraphFromForm(form) {
 export function extractOrderedActions(nodes, edges) {
   const nodeMap = new Map(nodes.map((node) => [node.id, node]));
   const outgoing = new Map();
+  const incoming = new Set();
   for (const edge of edges) {
+    if (!nodeMap.has(edge.source) || !nodeMap.has(edge.target)) continue;
     if (!outgoing.has(edge.source)) outgoing.set(edge.source, []);
     outgoing.get(edge.source).push(edge.target);
+    incoming.add(edge.target);
   }
 
-  const visited = new Set(["trigger"]);
-  const orderedIds = [];
-  const queue = ["trigger"];
+  const byPosition = (a, b) => (a?.position?.y || 0) - (b?.position?.y || 0) || (a?.position?.x || 0) - (b?.position?.x || 0);
+  const triggerNodes = nodes.filter(isTriggerNode);
+  const startNodes = (triggerNodes.length
+    ? triggerNodes
+    : nodes.filter((node) => node.type === "actionNode" && !incoming.has(node.id))
+  ).slice().sort((a, b) => (a.position?.x || 0) - (b.position?.x || 0) || (a.position?.y || 0) - (b.position?.y || 0));
+
+  const visited = new Set(startNodes.map((node) => node.id));
+  const orderedIds = triggerNodes.length === 0
+    ? startNodes.filter((node) => node.type === "actionNode").map((node) => node.id)
+    : [];
+  const queue = startNodes.map((node) => node.id);
 
   while (queue.length > 0) {
     const current = queue.shift();
-    const targets = (outgoing.get(current) || []).slice().sort((a, b) => {
-      const nodeA = nodeMap.get(a);
-      const nodeB = nodeMap.get(b);
-      return (nodeA?.position?.y || 0) - (nodeB?.position?.y || 0) || (nodeA?.position?.x || 0) - (nodeB?.position?.x || 0);
-    });
+    const targets = (outgoing.get(current) || []).slice().sort((a, b) => byPosition(nodeMap.get(a), nodeMap.get(b)));
     for (const target of targets) {
       if (!visited.has(target) && nodeMap.has(target)) {
         visited.add(target);
-        orderedIds.push(target);
+        const targetNode = nodeMap.get(target);
+        if (targetNode.type === "actionNode") orderedIds.push(target);
         queue.push(target);
       }
     }
   }
 
   const remaining = nodes
-    .filter((node) => node.id !== "trigger" && !visited.has(node.id))
+    .filter((node) => node.type === "actionNode" && !visited.has(node.id))
     .sort((a, b) => (a.position?.x || 0) - (b.position?.x || 0) || (a.position?.y || 0) - (b.position?.y || 0))
     .map((node) => node.id);
 

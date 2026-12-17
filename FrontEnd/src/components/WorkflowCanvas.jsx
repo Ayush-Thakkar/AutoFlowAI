@@ -13,13 +13,16 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
+  Bot,
   Clock3,
   Copy,
+  Database,
   GitBranch,
   Globe,
   Hourglass,
   Mail,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Phone,
   Play,
@@ -31,17 +34,28 @@ import {
   Webhook,
   X,
 } from "lucide-react";
-import { defaultActionData } from "../utils/workflowGraph.js";
+import { AGENT_TOOL_OPTIONS, defaultActionData } from "../utils/workflowGraph.js";
 
 const NODE_META = {
   ai: { label: "AI Summarize", subtitle: "Summarize, extract, classify", icon: Sparkles },
+  agent: { label: "AI Agent", subtitle: "Tools, memory, model", icon: Bot },
   http: { label: "HTTP Request", subtitle: "Call external REST API", icon: Globe },
   condition: { label: "Condition (Filter)", subtitle: "Continue only if matched", icon: GitBranch },
   delay: { label: "Delay / Wait", subtitle: "Pause before next step", icon: Hourglass },
   table: { label: "Data Table", subtitle: "Read or append table row", icon: Table2 },
+  value: { label: "Store Value", subtitle: "Save and reuse one value", icon: Database },
   email: { label: "Send Email", subtitle: "Deliver via SMTP", icon: Mail },
   call: { label: "Phone Call", subtitle: "Windows Call Companion", icon: Phone },
 };
+
+function isTriggerNodeLike(node) {
+  return node?.type === "triggerNode" || node?.type === "chatTriggerNode" || node?.id === "trigger" || node?.id === "chat-trigger";
+}
+
+const PALETTE_TRIGGERS = [
+  { kind: "trigger", label: "Trigger", subtitle: "Start manually, on a schedule, or by webhook", icon: Clock3, iconClass: "trigger" },
+  { kind: "chat-trigger", label: "On Chat Message Received", subtitle: "Start when a chat message arrives", icon: MessageSquare, iconClass: "chat-trigger" },
+];
 
 function TriggerNode({ data, selected }) {
   const mode = data.triggerMode || (data.triggerAt ? "schedule" : "manual");
@@ -74,6 +88,22 @@ function TriggerNode({ data, selected }) {
   );
 }
 
+function ChatTriggerNode({ data, selected }) {
+  return (
+    <div className={`rf-node rf-node-trigger rf-node-chat-trigger ${selected ? "rf-node-selected" : ""}`}>
+      <div className="rf-node-head">
+        <span className="rf-node-icon rf-icon-chat-trigger"><MessageSquare size={14} /></span>
+        <div className="rf-node-titles">
+          <strong>On Chat Message Received</strong>
+          <small>{data.readOnly ? "Workflow trigger" : "Chat message trigger"}</small>
+        </div>
+      </div>
+      <div className="rf-node-preview">{data.readOnly ? "Trigger details hidden" : "Receives messages sent to this workflow"}</div>
+      <Handle type="source" position={Position.Right} className="rf-handle" />
+    </div>
+  );
+}
+
 function ActionNode({ id, data, selected }) {
   const meta = NODE_META[data.actionType] || NODE_META.email;
   const Icon = meta.icon;
@@ -93,6 +123,10 @@ function ActionNode({ id, data, selected }) {
           : "Summarize";
     const snippet = (data.aiInput || data.aiPrompt || "").trim();
     preview = snippet ? `${modeLabel}: ${snippet.slice(0, 38)}${snippet.length > 38 ? "…" : ""}` : `${modeLabel} · Upstream or text`;
+  } else if (!data.readOnly && data.actionType === "agent") {
+    const toolsCount = Array.isArray(data.agentTools) ? data.agentTools.length : 0;
+    const memoryLabel = data.agentMemoryMode === "buffer" ? "buffer memory" : "no memory";
+    preview = `${data.agentModel || "Default model"} · ${toolsCount} tool${toolsCount === 1 ? "" : "s"} · ${memoryLabel}`;
   } else if (!data.readOnly && data.actionType === "http") {
     preview = data.httpUrl ? `${data.httpMethod || "GET"} ${data.httpUrl}` : "Set HTTP method & URL";
   } else if (!data.readOnly && data.actionType === "condition") {
@@ -103,8 +137,10 @@ function ActionNode({ id, data, selected }) {
     preview = `Wait ${data.delaySeconds || 5} second${Number(data.delaySeconds || 5) === 1 ? "" : "s"}`;
   } else if (!data.readOnly && data.actionType === "table") {
     preview = data.tableSlug
-      ? `${data.tableOperation === "append" ? "Append to" : "Read"} ${data.tableSlug}`
+      ? `${data.tableOperation === "read" ? "Read" : "Append to"} ${data.tableSlug}`
       : "Choose a Data Table";
+  } else if (!data.readOnly && data.actionType === "value") {
+    preview = `${data.valueOperation || "set"} ${data.valueKey || "value key"}`;
   }
 
   return (
@@ -139,6 +175,7 @@ function ActionNode({ id, data, selected }) {
 
 const nodeTypes = {
   triggerNode: TriggerNode,
+  chatTriggerNode: ChatTriggerNode,
   actionNode: ActionNode,
 };
 
@@ -166,37 +203,48 @@ function CanvasInner({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const deleteNodeById = useCallback((targetId) => {
-    if (readOnly || targetId === "trigger") return;
+    if (readOnly) return;
+    const targetNode = nodes.find((node) => node.id === targetId);
+    if (!targetNode) return;
     const nextNodes = nodes.filter((node) => node.id !== targetId);
     const nextEdges = edges.filter((edge) => edge.source !== targetId && edge.target !== targetId);
-    if (selectedNodeId === targetId) onSelectNode("trigger");
+    if (isTriggerNodeLike(targetNode) && !nextNodes.some(isTriggerNodeLike)) {
+      onFormMetaChange({ triggerMode: "manual", triggerAt: "", recurrence: "once" });
+    }
+    if (selectedNodeId === targetId) onSelectNode(null);
     onGraphChange(nextNodes, nextEdges);
-  }, [nodes, edges, selectedNodeId, onSelectNode, onGraphChange, readOnly]);
+  }, [nodes, edges, selectedNodeId, onSelectNode, onGraphChange, onFormMetaChange, readOnly]);
 
   const decoratedNodes = useMemo(
-    () => nodes.map((node) => (
-      node.type === "actionNode"
-        ? { ...node, data: { ...node.data, readOnly, onDeleteNode: readOnly ? undefined : deleteNodeById } }
-        : {
+    () => nodes.map((node) => {
+      if (isTriggerNodeLike(node)) {
+        const isChat = node.type === "chatTriggerNode" || node.id === "chat-trigger";
+        return {
           ...node,
-          data: {
-            triggerMode: form.triggerMode || (form.triggerAt ? "schedule" : "manual"),
-            triggerAt: form.triggerAt || "",
-            recurrence: form.recurrence || "once",
-            timeZone: form.timeZone || "UTC",
-            readOnly,
-          },
-        }
-    )),
+          data: isChat
+            ? { triggerMode: "chat", triggerAt: "", recurrence: "once", timeZone: form.timeZone || "UTC", readOnly }
+            : {
+              triggerMode: form.triggerMode === "chat" ? "manual" : (form.triggerMode || (form.triggerAt ? "schedule" : "manual")),
+              triggerAt: form.triggerAt || "",
+              recurrence: form.recurrence || "once",
+              timeZone: form.timeZone || "UTC",
+              readOnly,
+            },
+        };
+      }
+      return { ...node, data: { ...node.data, readOnly, onDeleteNode: readOnly ? undefined : deleteNodeById } };
+    }),
     [nodes, deleteNodeById, form.triggerMode, form.triggerAt, form.recurrence, form.timeZone, readOnly]
   );
 
   const onNodesChange = useCallback((changes) => {
     if (readOnly) return;
-    const filtered = changes.toArray().filter((change) => !(change.type === "remove" && change.id === "trigger"));
-    const nextNodes = new NodeChangeset(filtered).applyTo(nodes);
+    const nextNodes = new NodeChangeset(changes.toArray()).applyTo(nodes);
+    if (nodes.some(isTriggerNodeLike) && !nextNodes.some(isTriggerNodeLike)) {
+      onFormMetaChange({ triggerMode: "manual", triggerAt: "", recurrence: "once" });
+    }
     onGraphChange(nextNodes, edges);
-  }, [nodes, edges, onGraphChange, readOnly]);
+  }, [nodes, edges, onGraphChange, onFormMetaChange, readOnly]);
 
   const onEdgesChange = useCallback((changes) => {
     if (readOnly) return;
@@ -204,32 +252,104 @@ function CanvasInner({
     onGraphChange(nodes, nextEdges);
   }, [nodes, edges, onGraphChange, readOnly]);
 
+  const isValidConnection = useCallback((connection) => {
+    const { source, target } = connection;
+    if (!source || !target || source === target) return false;
+    if (edges.some((edge) => edge.source === source || edge.target === target)) return false;
+    const nextByNode = new Map(edges.map((edge) => [edge.source, edge.target]));
+    let current = target;
+    while (current) {
+      if (current === source) return false;
+      current = nextByNode.get(current);
+    }
+    return true;
+  }, [edges]);
+
   const onConnect = useCallback((connection) => {
     if (readOnly) return;
+    if (!isValidConnection(connection)) return;
     const nextEdges = addEdge(
       { ...connection, markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 } },
       edges
     );
     onGraphChange(nodes, nextEdges);
-  }, [nodes, edges, onGraphChange, readOnly]);
+  }, [nodes, edges, onGraphChange, readOnly, isValidConnection]);
 
-  const appendNode = useCallback((type, positionOverride = null) => {
+  const appendNode = useCallback((kind, positionOverride = null) => {
     if (readOnly) return;
+
+    const isChatTrigger = kind === "chat-trigger";
+    const isRegularTrigger = kind === "trigger";
+    if (isChatTrigger || isRegularTrigger) {
+      const existingTrigger = nodes.find(isTriggerNodeLike);
+      if (existingTrigger) {
+        onSelectNode(existingTrigger.id);
+        return;
+      }
+      const id = isChatTrigger ? "chat-trigger" : "trigger";
+      const minX = nodes.length ? Math.min(...nodes.map((node) => node.position?.x ?? 40)) : 40;
+      const position = positionOverride || {
+        x: nodes.length ? Math.max(20, minX - 220) : 40,
+        y: nodes[0]?.position?.y ?? 120,
+      };
+      const triggerMode = isChatTrigger ? "chat" : (form.triggerMode === "chat" ? "manual" : (form.triggerMode || "manual"));
+      const triggerData = isChatTrigger
+        ? { triggerMode: "chat", triggerAt: "", recurrence: "once", timeZone: form.timeZone || "UTC" }
+        : {
+          triggerMode,
+          triggerAt: triggerMode === "schedule" ? (form.triggerAt || "") : "",
+          recurrence: triggerMode === "schedule" ? (form.recurrence || "once") : "once",
+          timeZone: form.timeZone || "UTC",
+        };
+      const newNode = {
+        id,
+        type: isChatTrigger ? "chatTriggerNode" : "triggerNode",
+        deletable: true,
+        position,
+        data: triggerData,
+      };
+      let nextEdges = edges;
+      const incoming = new Set(edges.map((edge) => edge.target));
+      const firstRoot = nodes
+        .filter((node) => node.type === "actionNode" && !incoming.has(node.id))
+        .sort((a, b) => (a.position?.x ?? 0) - (b.position?.x ?? 0))[0];
+      if (firstRoot) {
+        nextEdges = addEdge(
+          {
+            id: `edge-${id}-${firstRoot.id}`,
+            source: id,
+            target: firstRoot.id,
+            markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
+          },
+          nextEdges
+        );
+      }
+      onFormMetaChange(
+        isChatTrigger
+          ? { triggerMode: "chat", triggerAt: "", recurrence: "once" }
+          : { triggerMode, ...(triggerMode !== "schedule" ? { triggerAt: "", recurrence: "once" } : {}) }
+      );
+      onGraphChange([newNode, ...nodes], nextEdges);
+      onSelectNode(id);
+      return;
+    }
+
+    if (!NODE_META[kind]) return;
     const id = `step-${crypto.randomUUID().slice(0, 8)}`;
-    const lastNode = nodes[nodes.length - 1];
+    const lastNode = [...nodes].reverse().find((node) => !edges.some((edge) => edge.source === node.id));
     const position = positionOverride || {
-      x: (lastNode?.position?.x ?? 40) + 255,
+      x: lastNode ? (lastNode.position?.x ?? 40) + 255 : 60,
       y: lastNode?.position?.y ?? 120,
     };
     const newNode = {
       id,
       type: "actionNode",
       position,
-      data: defaultActionData(type, form.name),
+      data: defaultActionData(kind, form.name),
     };
     const nextNodes = [...nodes, newNode];
     let nextEdges = edges;
-    if (!positionOverride && lastNode) {
+    if (lastNode) {
       nextEdges = addEdge(
         {
           id: `edge-${lastNode.id}-${id}`,
@@ -242,7 +362,7 @@ function CanvasInner({
     }
     onGraphChange(nextNodes, nextEdges);
     onSelectNode(id);
-  }, [nodes, edges, form.name, onGraphChange, onSelectNode, readOnly]);
+  }, [nodes, edges, form.name, form.triggerMode, form.triggerAt, form.recurrence, form.timeZone, onFormMetaChange, onGraphChange, onSelectNode, readOnly]);
 
   const onDragOver = useCallback((event) => {
     event.preventDefault();
@@ -252,10 +372,10 @@ function CanvasInner({
   const onDrop = useCallback((event) => {
     event.preventDefault();
     if (readOnly) return;
-    const type = event.dataTransfer.getData("application/autoflow-node");
-    if (!NODE_META[type]) return;
+    const kind = event.dataTransfer.getData("application/autoflow-node");
+    if (!NODE_META[kind] && !["trigger", "chat-trigger"].includes(kind)) return;
     const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-    appendNode(type, position);
+    appendNode(kind, position);
   }, [screenToFlowPosition, appendNode, readOnly]);
 
   const applyPinchZoom = useCallback((clientX, clientY, factor) => {
@@ -351,9 +471,19 @@ function CanvasInner({
   }, [applyPinchZoom]);
 
   const selectedNode = !readOnly && selectedNodeId ? (nodes.find((node) => node.id === selectedNodeId) || null) : null;
+  const existingTriggerNode = nodes.find(isTriggerNodeLike) || null;
+  const selectedIsTrigger = isTriggerNodeLike(selectedNode);
+  const selectedIsChatTrigger = Boolean(selectedNode && (selectedNode.type === "chatTriggerNode" || selectedNode.id === "chat-trigger"));
+  const activeTriggerMode = existingTriggerNode
+    ? (existingTriggerNode.type === "chatTriggerNode" || existingTriggerNode.id === "chat-trigger"
+      ? "chat"
+      : (form.triggerMode === "chat" ? "manual" : (form.triggerMode || (form.triggerAt ? "schedule" : "manual"))))
+    : "manual";
   const hasAiNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "ai");
+  const hasAgentNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "agent");
   const hasHttpNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "http");
-  const isWebhookTrigger = form.triggerMode === "webhook";
+  const isWebhookTrigger = activeTriggerMode === "webhook";
+  const isChatTrigger = activeTriggerMode === "chat";
 
   function updateSelectedAction(changes) {
     if (!selectedNode || selectedNode.type !== "actionNode") return;
@@ -385,11 +515,26 @@ function CanvasInner({
 
   const variableChips = [
     ...(hasAiNode ? ["{{ai_output}}"] : []),
+    ...(hasAgentNode ? ["{{agent_output}}"] : []),
     ...(hasHttpNode ? ["{{http.body}}"] : []),
     ...(isWebhookTrigger ? ["{{trigger.payload}}"] : []),
+    ...(isChatTrigger ? ["{{trigger.message}}", "{{trigger.sessionId}}"] : []),
     ...personalVariables.slice(0, 4).map((v) => `{{var.${v.key}}}`),
     ...personalTables.slice(0, 2).map((t) => `{{table.${t.slug}}}`),
   ];
+  const triggerInputChips = [
+    ...(isWebhookTrigger ? ["{{trigger.payload}}"] : []),
+    ...(isChatTrigger ? ["{{trigger.message}}", "{{trigger.sessionId}}"] : []),
+    "{{last_output}}",
+  ];
+  const toggleAgentTool = (toolName) => {
+    const currentTools = Array.isArray(selectedNode?.data?.agentTools) ? selectedNode.data.agentTools : [];
+    updateSelectedAction({
+      agentTools: currentTools.includes(toolName)
+        ? currentTools.filter((name) => name !== toolName)
+        : [...currentTools, toolName],
+    });
+  };
   const credChips = personalCredentials.slice(0, 4).map((c) => `{{cred.${c.alias}}}`);
 
   return (
@@ -400,6 +545,30 @@ function CanvasInner({
           {onExpand && <button type="button" className="secondary-button canvas-expand-button" onClick={onExpand} title={expanded ? "Exit full screen builder" : "Expand builder"}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}{expanded ? "Exit expanded view" : "Expand canvas"}</button>}
         </div>
         <div className="visual-palette-items">
+          <small className="palette-trigger-hint">Steps run in sequence. Each step can connect to one next step; branches and loops are not supported.</small>
+          <span className="palette-section-label">INPUT NODES</span>
+          {PALETTE_TRIGGERS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.kind}
+                type="button"
+                className={`palette-item palette-item-${item.iconClass}`}
+                draggable
+                onDragStart={(event) => {
+                  event.dataTransfer.setData("application/autoflow-node", item.kind);
+                  event.dataTransfer.effectAllowed = "move";
+                }}
+                onClick={() => appendNode(item.kind)}
+                title={item.subtitle}
+              >
+                <span className={`palette-icon rf-icon-${item.iconClass}`}><Icon size={14} /></span>
+                <strong>{item.label}</strong>
+                <Plus size={13} className="palette-plus" />
+              </button>
+            );
+          })}
+          <span className="palette-section-label">ACTIONS</span>
           {Object.entries(NODE_META).map(([type, meta]) => {
             const Icon = meta.icon;
             return (
@@ -421,15 +590,26 @@ function CanvasInner({
               </button>
             );
           })}
-          {!selectedNode && (
+          {!selectedNode && (existingTriggerNode ? (
             <button
               type="button"
               className="secondary-button palette-inspector-toggle"
-              onClick={() => onSelectNode("trigger")}
+              onClick={() => onSelectNode(existingTriggerNode.id)}
             >
               Trigger settings
             </button>
-          )}
+          ) : (
+            <>
+              <button
+                type="button"
+                className="secondary-button palette-inspector-toggle"
+                onClick={() => appendNode("trigger")}
+              >
+                Add trigger
+              </button>
+              <small className="palette-trigger-hint">Triggers are optional. Workflows without one run from Run now.</small>
+            </>
+          ))}
         </div>
       </div>}
 
@@ -442,6 +622,7 @@ function CanvasInner({
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
+            isValidConnection={isValidConnection}
             onDrop={onDrop}
             onDragOver={onDragOver}
             onNodeClick={readOnly ? undefined : (_, node) => onSelectNode(node.id)}
@@ -464,104 +645,130 @@ function CanvasInner({
 
         {selectedNode && (
           <aside className="visual-inspector" aria-label="Selected step settings">
-            {selectedNode.id === "trigger" ? (
+            {selectedIsTrigger ? (
               <div className="inspector-body">
-                <div className="inspector-header">
-                  <div>
-                    <strong>Trigger settings</strong>
-                    <small>Choose how this workflow starts.</small>
-                  </div>
-                  <button type="button" className="icon-button" onClick={() => onSelectNode(null)} aria-label="Hide details" title="Hide details"><X size={15} /></button>
-                </div>
-            <label className="form-label">
-              Trigger type
-              <select
-                value={form.triggerMode || "manual"}
-                onChange={(event) => {
-                  const nextMode = event.target.value;
-                  onFormMetaChange({
-                    triggerMode: nextMode,
-                    ...(nextMode !== "schedule" ? { triggerAt: "", recurrence: "once" } : {}),
-                  });
-                }}
-              >
-                <option value="manual">Manual Run Now</option>
-                <option value="schedule">Scheduled time</option>
-                <option value="webhook">Incoming Webhook</option>
-              </select>
-            </label>
-
-            {form.triggerMode === "schedule" && (
-              <>
-                <label className="form-label">
-                  Run at
-                  <input
-                    type="datetime-local"
-                    value={form.triggerAt}
-                    required
-                    onChange={(event) => onFormMetaChange({ triggerAt: event.target.value })}
-                  />
-                </label>
-                <label className="form-label">
-                  Repeat
-                  <select
-                    value={form.recurrence}
-                    onChange={(event) => onFormMetaChange({ recurrence: event.target.value })}
-                  >
-                    <option value="once">Does not repeat</option>
-                    <option value="daily">Every day</option>
-                    <option value="weekly">Every week</option>
-                    <option value="monthly">Every month</option>
-                  </select>
-                </label>
-                <p className="timezone-note">Timezone: <strong>{form.timeZone}</strong></p>
-              </>
-            )}
-
-            {form.triggerMode === "webhook" && (
-              <div className="webhook-box">
-                <strong>Webhook URL (POST JSON)</strong>
-                {webhookUrl ? (
+                {selectedIsChatTrigger ? (
                   <>
-                    <code className="webhook-url-text">{webhookUrl}</code>
-                    <div className="webhook-actions">
-                      <button
-                        type="button"
-                        className="secondary-button inspector-chip-button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(webhookUrl);
-                          setCopiedWebhook(true);
-                          setTimeout(() => setCopiedWebhook(false), 2000);
-                        }}
-                      >
-                        <Copy size={12} />{copiedWebhook ? "Copied URL" : "Copy URL"}
-                      </button>
-                      {onRegenerateWebhook && (
-                        <button
-                          type="button"
-                          className="secondary-button inspector-chip-button"
-                          onClick={onRegenerateWebhook}
-                        >
-                          Rotate token
-                        </button>
-                      )}
+                    <div className="inspector-header">
+                      <div>
+                        <strong>On Chat Message Received</strong>
+                        <small>Starts when a chat message is sent to this workflow.</small>
+                      </div>
+                      <div className="inspector-header-actions">
+                        <button type="button" className="row-action delete-action" onClick={() => deleteNodeById(selectedNode.id)}>Remove</button>
+                        <button type="button" className="icon-button" onClick={() => onSelectNode(null)} aria-label="Hide details" title="Hide details"><X size={15} /></button>
+                      </div>
+                    </div>
+                    <div className="webhook-box">
+                      <strong>Chat trigger active</strong>
+                      <small className="field-hint">Save this workflow and set it to <b>Active</b>, then open <b>Chat</b> from the Workflows list to send messages into it.</small>
+                      <small className="field-hint">Downstream steps can read <code>{"{{trigger.message}}"}</code>, <code>{"{{trigger.sessionId}}"}</code>, and <code>{"{{trigger.payload}}"}</code>.</small>
                     </div>
                   </>
                 ) : (
-                  <small className="field-hint">Save this workflow to generate its secret webhook URL.</small>
-                )}
-                <small className="field-hint">
-                  Workflow must be <b>Active</b>. Downstream steps can read <code>{"{{trigger.payload}}"}</code>.
-                </small>
-              </div>
-            )}
+                  <>
+                    <div className="inspector-header">
+                      <div>
+                        <strong>Trigger settings</strong>
+                        <small>Choose how this workflow starts.</small>
+                      </div>
+                      <div className="inspector-header-actions">
+                        <button type="button" className="row-action delete-action" onClick={() => deleteNodeById(selectedNode.id)}>Remove</button>
+                        <button type="button" className="icon-button" onClick={() => onSelectNode(null)} aria-label="Hide details" title="Hide details"><X size={15} /></button>
+                      </div>
+                    </div>
+                <label className="form-label">
+                  Trigger type
+                  <select
+                    value={form.triggerMode === "chat" ? "manual" : (form.triggerMode || "manual")}
+                    onChange={(event) => {
+                      const nextMode = event.target.value;
+                      onFormMetaChange({
+                        triggerMode: nextMode,
+                        ...(nextMode !== "schedule" ? { triggerAt: "", recurrence: "once" } : {}),
+                      });
+                    }}
+                  >
+                    <option value="manual">Manual Run Now</option>
+                    <option value="schedule">Scheduled time</option>
+                    <option value="webhook">Incoming Webhook</option>
+                  </select>
+                </label>
 
-            {form.triggerMode === "manual" && (
-              <small className="field-hint">
-                Run anytime from the dashboard using the <b>Run now</b> button.
-              </small>
-            )}
-          </div>
+                {(form.triggerMode || "manual") === "schedule" && (
+                  <>
+                    <label className="form-label">
+                      Run at
+                      <input
+                        type="datetime-local"
+                        value={form.triggerAt}
+                        required
+                        onChange={(event) => onFormMetaChange({ triggerAt: event.target.value })}
+                      />
+                    </label>
+                    <label className="form-label">
+                      Repeat
+                      <select
+                        value={form.recurrence}
+                        onChange={(event) => onFormMetaChange({ recurrence: event.target.value })}
+                      >
+                        <option value="once">Does not repeat</option>
+                        <option value="daily">Every day</option>
+                        <option value="weekly">Every week</option>
+                        <option value="monthly">Every month</option>
+                      </select>
+                    </label>
+                    <p className="timezone-note">Timezone: <strong>{form.timeZone}</strong></p>
+                  </>
+                )}
+
+                {(form.triggerMode || "manual") === "webhook" && (
+                  <div className="webhook-box">
+                    <strong>Webhook URL (POST JSON)</strong>
+                    {webhookUrl ? (
+                      <>
+                        <code className="webhook-url-text">{webhookUrl}</code>
+                        <div className="webhook-actions">
+                          <button
+                            type="button"
+                            className="secondary-button inspector-chip-button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(webhookUrl);
+                              setCopiedWebhook(true);
+                              setTimeout(() => setCopiedWebhook(false), 2000);
+                            }}
+                          >
+                            <Copy size={12} />{copiedWebhook ? "Copied URL" : "Copy URL"}
+                          </button>
+                          {onRegenerateWebhook && (
+                            <button
+                              type="button"
+                              className="secondary-button inspector-chip-button"
+                              onClick={onRegenerateWebhook}
+                            >
+                              Rotate token
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <small className="field-hint">Save this workflow to generate its secret webhook URL.</small>
+                    )}
+                    <small className="field-hint">
+                      Workflow must be <b>Active</b>. Downstream steps can read <code>{"{{trigger.payload}}"}</code>.
+                    </small>
+                  </div>
+                )}
+
+                {(form.triggerMode || "manual") === "manual" && (
+                  <small className="field-hint">
+                    Run anytime from the dashboard using the <b>Run now</b> button.
+                  </small>
+                )}
+                <small className="field-hint">For chat messages, remove this trigger and add <b>On Chat Message Received</b> from the palette.</small>
+                  </>
+                )}
+              </div>
             ) : (
               <div className="inspector-body">
                 <div className="inspector-header">
@@ -707,6 +914,130 @@ function CanvasInner({
               </>
             )}
 
+            {selectedNode.data.actionType === "agent" && (
+              <>
+                <div className="inspector-section-heading"><strong>Model</strong><small>Optional per-step override</small></div>
+                <label className="form-label">
+                  Chat model <small>OPTIONAL</small>
+                  <input
+                    maxLength={120}
+                    value={selectedNode.data.agentModel || ""}
+                    onChange={(event) => updateSelectedAction({ agentModel: event.target.value })}
+                    placeholder="Leave blank to use the server AI config"
+                  />
+                </label>
+                <label className="form-label">
+                  Instructions
+                  <textarea
+                    rows={4}
+                    maxLength={4000}
+                    value={selectedNode.data.agentInstructions || ""}
+                    onChange={(event) => updateSelectedAction({ agentInstructions: event.target.value })}
+                    placeholder="Describe what this agent should do, its rules, and what it should return."
+                  />
+                </label>
+                <label className="form-label">
+                  Input
+                  <textarea
+                    rows={4}
+                    maxLength={15000}
+                    value={selectedNode.data.agentInput || ""}
+                    onChange={(event) => updateSelectedAction({ agentInput: event.target.value })}
+                    placeholder="Message or data for the agent. Leave blank to use the previous step or trigger input."
+                  />
+                </label>
+                <div className="variable-chips">
+                  {triggerInputChips.map((token) => (
+                    <button
+                      key={token}
+                      type="button"
+                      className="secondary-button inspector-chip-button"
+                      onClick={() => appendToken("agentInput", token)}
+                    >
+                      + {token}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inspector-section-heading"><strong>Tools</strong><small>Runtime automation tools</small></div>
+                <div className="agent-tool-grid">
+                  {AGENT_TOOL_OPTIONS.map((option) => {
+                    const checked = (selectedNode.data.agentTools || []).includes(option.value);
+                    return (
+                      <label key={option.value} className={`agent-tool-option ${checked ? "selected" : ""}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleAgentTool(option.value)}
+                        />
+                        <span>{option.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <small className="field-hint">Tools run only when the model requests them. An Agent step cannot manage AutoFlowAI workflows, workspaces, or settings.</small>
+
+                <div className="inspector-section-heading"><strong>Memory</strong><small>Recent conversation history</small></div>
+                <label className="form-label">
+                  Memory
+                  <select
+                    value={selectedNode.data.agentMemoryMode || "none"}
+                    onChange={(event) => updateSelectedAction({ agentMemoryMode: event.target.value })}
+                  >
+                    <option value="none">None</option>
+                    <option value="buffer">Buffer window</option>
+                  </select>
+                </label>
+                {(selectedNode.data.agentMemoryMode || "none") === "buffer" && (
+                  <>
+                    <label className="form-label">
+                      Memory key
+                      <input
+                        maxLength={200}
+                        value={selectedNode.data.agentMemoryKey || ""}
+                        onChange={(event) => updateSelectedAction({ agentMemoryKey: event.target.value })}
+                        placeholder="default (or {{trigger.sessionId}})"
+                      />
+                    </label>
+                    <label className="form-label">
+                      Messages to remember
+                      <input
+                        type="number"
+                        min={2}
+                        max={50}
+                        value={selectedNode.data.agentMemoryWindow ?? 10}
+                        onChange={(event) => updateSelectedAction({ agentMemoryWindow: Number(event.target.value) })}
+                      />
+                    </label>
+                  </>
+                )}
+                <small className="field-hint">Buffer memory is stored per workflow and memory key, and expires after 30 days without use.</small>
+
+                <div className="inspector-section-heading"><strong>Output</strong><small>Result for the next step</small></div>
+                <label className="form-label">
+                  Output format
+                  <select
+                    value={selectedNode.data.agentOutputFormat || "text"}
+                    onChange={(event) => updateSelectedAction({ agentOutputFormat: event.target.value })}
+                  >
+                    <option value="text">Text</option>
+                    <option value="json">JSON (must be valid JSON)</option>
+                  </select>
+                </label>
+                <label className="form-label">
+                  Max model turns
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={selectedNode.data.agentMaxTurns ?? 5}
+                    onChange={(event) => updateSelectedAction({ agentMaxTurns: Number(event.target.value) })}
+                  />
+                </label>
+                <small className="field-hint">Later steps can read this result with <code>{"{{agent_output}}"}</code>.</small>
+              </>
+            )}
+
             {selectedNode.data.actionType === "http" && (
               <>
                 <label className="form-label">
@@ -798,8 +1129,9 @@ function CanvasInner({
                   >
                     <option value="last_output">Previous step output</option>
                     <option value="ai_output">AI output ({"{{ai_output}}"})</option>
+                    <option value="agent_output">AI Agent output ({"{{agent_output}}"})</option>
                     <option value="http_body">HTTP response ({"{{http.body}}"})</option>
-                    <option value="trigger_payload">Webhook payload</option>
+                    <option value="trigger_payload">Webhook / chat payload</option>
                   </select>
                 </label>
                 <label className="form-label">
@@ -880,19 +1212,20 @@ function CanvasInner({
                     onChange={(event) => updateSelectedAction({ tableOperation: event.target.value })}
                   >
                     <option value="read">Read recent rows (outputs JSON)</option>
-                    <option value="append">Append new row</option>
+                    <option value="append">Append one row</option>
+                    <option value="append_many">Append many rows (JSON array)</option>
                   </select>
                 </label>
-                {selectedNode.data.tableOperation === "append" && (
+                {selectedNode.data.tableOperation !== "read" && (
                   <>
                     <label className="form-label">
-                      Row JSON / Value <small>OPTIONAL</small>
+                      {selectedNode.data.tableOperation === "append_many" ? "Rows JSON array" : "Row JSON / Value"} <small>OPTIONAL</small>
                       <textarea
                         rows={3}
                         maxLength={10000}
                         value={selectedNode.data.tableRowData || ""}
                         onChange={(event) => updateSelectedAction({ tableRowData: event.target.value })}
-                        placeholder='{"summary": "{{ai_output}}"} or leave blank to log last output'
+                        placeholder={selectedNode.data.tableOperation === "append_many" ? '[{"name":"Ada"},{"name":"Lin"}] or {{last_output}}' : '{"summary": "{{ai_output}}"} or leave blank to log last output'}
                       />
                     </label>
                     {variableChips.length > 0 && (
@@ -911,6 +1244,19 @@ function CanvasInner({
                     )}
                   </>
                 )}
+              </>
+            )}
+
+            {selectedNode.data.actionType === "value" && (
+              <>
+                <label className="form-label">Operation<select value={selectedNode.data.valueOperation || "set"} onChange={(event) => updateSelectedAction({ valueOperation: event.target.value })}><option value="set">Store / update</option><option value="get">Get value</option><option value="delete">Delete value</option></select></label>
+                <label className="form-label">Key<input maxLength={60} value={selectedNode.data.valueKey || ""} onChange={(event) => updateSelectedAction({ valueKey: event.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, "") })} placeholder="order_count" /><small className="field-hint">Starts with a letter; use letters, numbers, _ or -.</small></label>
+                {selectedNode.data.valueOperation !== "delete" && selectedNode.data.valueOperation !== "get" && <>
+                  <label className="form-label">Value type<select value={selectedNode.data.valueType || "text"} onChange={(event) => updateSelectedAction({ valueType: event.target.value })}><option value="text">Text</option><option value="number">Number</option><option value="boolean">True / false</option><option value="json">JSON</option></select></label>
+                  <label className="form-label">Value<textarea rows={3} maxLength={10000} value={selectedNode.data.valueData || ""} onChange={(event) => updateSelectedAction({ valueData: event.target.value })} placeholder={selectedNode.data.valueType === "json" ? '{"status":"{{last_output}}"}' : "Enter a value or insert a variable"} /></label>
+                  {variableChips.length > 0 && <div className="variable-chips">{variableChips.map((token) => <button key={token} type="button" className="secondary-button inspector-chip-button" onClick={() => appendToken("valueData", token)}>+ {token}</button>)}</div>}
+                </>}
+                <small className="field-hint">Reuse it later with <code>{`{{value.${selectedNode.data.valueKey || "key"}}}`}</code>. Stored values are scoped to this workspace.</small>
               </>
             )}
               </div>

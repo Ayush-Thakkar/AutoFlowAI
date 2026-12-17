@@ -12,7 +12,7 @@ const { getWorkflowInput } = require("../controllers/workflowController");
 const { executeWorkflow } = require("./workflowExecutionService");
 const { testWorkflowAction, summarizeTestedStep } = require("./actionTestService");
 const { diagnoseWorkflowFailure, applyWorkflowFix, listSuspectedWorkflows } = require("./autofixService");
-const { maskSecret } = require("./cryptoService");
+const { encryptSecret, maskSecret } = require("./cryptoService");
 
 const MAX_DATA_TABLES = 25;
 const MAX_DATA_TABLE_ROWS = 500;
@@ -33,6 +33,15 @@ function actionSettings(action) {
     aiMode: action.aiMode || "summarize",
     aiPrompt: action.aiPrompt || "",
     aiInput: action.aiInput || "",
+    agentModel: action.agentModel || "",
+    agentInstructions: action.agentInstructions || "",
+    agentInput: action.agentInput || "",
+    agentTools: action.agentTools || [],
+    agentMemoryMode: action.agentMemoryMode || "none",
+    agentMemoryKey: action.agentMemoryKey || "",
+    agentMemoryWindow: action.agentMemoryWindow || 10,
+    agentOutputFormat: action.agentOutputFormat || "text",
+    agentMaxTurns: action.agentMaxTurns || 5,
     httpMethod: action.httpMethod || "POST",
     httpUrl: action.httpUrl || "",
     httpHeaders: action.httpHeaders || "",
@@ -44,48 +53,59 @@ function actionSettings(action) {
     tableSlug: action.tableSlug || "",
     tableOperation: action.tableOperation || "read",
     tableRowData: action.tableRowData || "",
+    valueOperation: action.valueOperation || "set",
+    valueKey: action.valueKey || "",
+    valueType: action.valueType || "text",
+    valueData: action.valueData || "",
   };
 }
 
 function buildVisualGraphForActions(triggerMode, triggerAt, recurrence, timeZone, actions) {
-  const nodes = [
+  const isChat = triggerMode === "chat";
+  const triggerId = isChat ? "chat-trigger" : "trigger";
+  const hasTrigger = Boolean(triggerMode);
+  const nodes = hasTrigger ? [
     {
-      id: "trigger",
-      type: "triggerNode",
+      id: triggerId,
+      type: isChat ? "chatTriggerNode" : "triggerNode",
       position: { x: 40, y: 120 },
-      data: {
-        triggerMode: triggerMode || "manual",
-        triggerAt: triggerAt || "",
-        recurrence: recurrence || "once",
-        timeZone: timeZone || "UTC",
-      },
+      data: isChat
+        ? { triggerMode: "chat" }
+        : {
+          triggerMode: triggerMode || "manual",
+          triggerAt: triggerAt || "",
+          recurrence: recurrence || "once",
+          timeZone: timeZone || "UTC",
+        },
     },
-  ];
+  ] : [];
   const edges = [];
-  let prevId = "trigger";
+  let prevId = hasTrigger ? triggerId : null;
   (actions || []).forEach((action, index) => {
     const id = `step-${index + 1}`;
     nodes.push({
       id,
       type: "actionNode",
-      position: { x: 300 + index * 255, y: 120 },
+      position: { x: (hasTrigger ? 300 : 60) + index * 255, y: 120 },
       data: {
         ...action,
         actionType: action.type,
       },
     });
-    edges.push({
-      id: `edge-${prevId}-${id}`,
-      source: prevId,
-      target: id,
-    });
+    if (prevId) {
+      edges.push({
+        id: `edge-${prevId}-${id}`,
+        source: prevId,
+        target: id,
+      });
+    }
     prevId = id;
   });
   return { nodes, edges };
 }
 
 const actionSchema = (z) => z.object({
-  type: z.enum(["email", "call", "ai", "http", "condition", "delay", "table"]),
+  type: z.enum(["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]),
   recipientEmail: z.string().optional().default(""),
   recipientPhone: z.string().optional().default(""),
   subject: z.string().max(160).optional().default(""),
@@ -93,17 +113,30 @@ const actionSchema = (z) => z.object({
   aiMode: z.enum(["summarize", "action_items", "classify", "custom"]).optional().default("summarize"),
   aiPrompt: z.string().max(1000).optional().default(""),
   aiInput: z.string().max(15000).optional().default(""),
+  agentModel: z.string().max(120).optional().default(""),
+  agentInstructions: z.string().max(4000).optional().default(""),
+  agentInput: z.string().max(15000).optional().default(""),
+  agentTools: z.array(z.enum(["http_request", "table_read", "table_append", "value_get", "value_set", "value_delete"])).optional().default([]),
+  agentMemoryMode: z.enum(["none", "buffer"]).optional().default("none"),
+  agentMemoryKey: z.string().max(200).optional().default(""),
+  agentMemoryWindow: z.number().int().min(2).max(50).optional().default(10),
+  agentOutputFormat: z.enum(["text", "json"]).optional().default("text"),
+  agentMaxTurns: z.number().int().min(1).max(10).optional().default(5),
   httpMethod: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional().default("GET"),
   httpUrl: z.string().max(1000).optional().default(""),
   httpHeaders: z.string().max(2000).optional().default(""),
   httpBody: z.string().max(10000).optional().default(""),
-  conditionSource: z.enum(["last_output", "ai_output", "http_body", "trigger_payload"]).optional().default("last_output"),
+  conditionSource: z.enum(["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"]).optional().default("last_output"),
   conditionOperator: z.enum(["contains", "not_contains", "equals", "not_equals", "not_empty"]).optional().default("contains"),
   conditionValue: z.string().max(500).optional().default(""),
   delaySeconds: z.number().int().min(1).max(300).optional().default(5),
   tableSlug: z.string().max(60).optional().default(""),
-  tableOperation: z.enum(["read", "append"]).optional().default("read"),
+  tableOperation: z.enum(["read", "append", "append_many"]).optional().default("read"),
   tableRowData: z.string().max(10000).optional().default(""),
+  valueOperation: z.enum(["set", "get", "delete"]).optional().default("set"),
+  valueKey: z.string().max(60).optional().default(""),
+  valueType: z.enum(["text", "number", "boolean", "json"]).optional().default("text"),
+  valueData: z.string().max(10000).optional().default(""),
 });
 
 async function chatWithWorkflowAssistant({ userId, message, history, workspaceId }) {
@@ -221,6 +254,15 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           message: a.message,
           aiMode: a.aiMode,
           aiPrompt: a.aiPrompt,
+          agentModel: a.agentModel,
+          agentInstructions: a.agentInstructions,
+          agentInput: a.agentInput,
+          agentTools: a.agentTools,
+          agentMemoryMode: a.agentMemoryMode,
+          agentMemoryKey: a.agentMemoryKey,
+          agentMemoryWindow: a.agentMemoryWindow,
+          agentOutputFormat: a.agentOutputFormat,
+          agentMaxTurns: a.agentMaxTurns,
           httpMethod: a.httpMethod,
           httpUrl: a.httpUrl,
           conditionSource: a.conditionSource,
@@ -229,6 +271,11 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           delaySeconds: a.delaySeconds,
           tableSlug: a.tableSlug,
           tableOperation: a.tableOperation,
+          tableRowData: a.tableRowData,
+          valueOperation: a.valueOperation,
+          valueKey: a.valueKey,
+          valueType: a.valueType,
+          valueData: a.valueData,
           executionStatus: a.executionStatus,
           executionError: a.executionError,
         })),
@@ -257,14 +304,14 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
 
   const createWorkflowTool = tool({
     name: "create_workflow",
-    description: "Create a workflow in the user's selected owned workspace. Supports all 7 step types (email, call, ai, http, condition, delay, table) and all 3 trigger modes (manual, schedule, webhook). Defaults to Paused unless the user explicitly asks to activate it.",
+    description: "Create a workflow in the user's selected owned workspace. Supports email, call, ai, agent (tool-using AI Agent), http, condition, delay, table, and stored-value steps with manual, schedule, webhook, and chat (On Chat Message Received) trigger modes. Defaults to Paused unless the user explicitly asks to activate it.",
     parameters: z.object({
       name: z.string().min(1).max(100),
       description: z.string().max(500).optional().default(""),
       category: z.string().min(1).max(50).optional().default("General"),
       tags: z.array(z.string().max(30)).max(10).optional().default([]),
       status: z.enum(["Active", "Paused"]).optional().default("Paused"),
-      triggerMode: z.enum(["manual", "schedule", "webhook"]).optional().default("manual"),
+      triggerMode: z.enum(["manual", "schedule", "webhook", "chat"]).optional().default("manual"),
       triggerAt: z.string().nullable().optional().default(null),
       recurrence: z.enum(["once", "daily", "weekly", "monthly"]).optional().default("once"),
       timeZone: z.string().optional().default("UTC"),
@@ -303,7 +350,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
       category: z.string().min(1).max(50).optional(),
       tags: z.array(z.string().max(30)).max(10).optional(),
       status: z.enum(["Active", "Paused"]).optional(),
-      triggerMode: z.enum(["manual", "schedule", "webhook"]).optional(),
+      triggerMode: z.enum(["manual", "schedule", "webhook", "chat"]).optional(),
       triggerAt: z.string().nullable().optional(),
       recurrence: z.enum(["once", "daily", "weekly", "monthly"]).optional(),
       actions: z.array(actionSchema(z)).max(15).optional(),
@@ -352,7 +399,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         const webhookToken = validated.triggerMode === "webhook"
           ? (existing.webhookToken || crypto.randomBytes(24).toString("hex"))
           : "";
-        if (patch.actions) {
+        if (patch.actions || patch.triggerMode) {
           validated.visualGraph = buildVisualGraphForActions(validated.triggerMode, validated.triggerAt, validated.recurrence, validated.timeZone, validated.actions);
         }
         const saved = await Workflow.findOneAndUpdate(
@@ -430,7 +477,21 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     }),
     async execute({ action, sampleInput, workflowName }) {
       try {
-        const result = await testWorkflowAction(action, { sampleInput, workflowName, userId });
+        if (selectedWorkspace && String(selectedWorkspace.owner) !== String(userId)) {
+          const adminAccess = sharedOwners.some(({ owner, role, workspaceIds }) => (
+            String(owner._id) === String(selectedWorkspace.owner)
+            && role === "admin"
+            && workspaceIds.includes(String(selectedWorkspace._id))
+          ));
+          if (!adminAccess) return "You do not have permission to test steps in this workspace.";
+        }
+        const result = await testWorkflowAction(action, {
+          sampleInput,
+          workflowName,
+          userId,
+          dataOwnerId: selectedWorkspace ? selectedWorkspace.owner : userId,
+          workspaceId: selectedWorkspace ? String(selectedWorkspace._id) : null,
+        });
         await NodeTestExecution.create({
           owner: userId,
           workspace: selectedWorkspace?._id || null,
@@ -505,7 +566,14 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     }),
     async execute({ operation, key, value, description, isSecret }) {
       if (operation === "list") {
-        const vars = await Variable.find({ owner: userId }).select("+value").sort({ key: 1 }).lean();
+        const vars = await Variable.find({ owner: userId }).select("+value +encryptedValue").sort({ key: 1 });
+        for (const variable of vars) {
+          if (variable.isSecret && !variable.encryptedValue && variable.value) {
+            variable.encryptedValue = encryptSecret(variable.value);
+            variable.value = "";
+            await variable.save();
+          }
+        }
         return JSON.stringify(vars.map((v) => ({
           key: v.key,
           value: v.isSecret ? v.maskedPreview : v.value,
@@ -518,7 +586,8 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         const updated = await Variable.findOneAndUpdate(
           { owner: userId, key: key.trim() },
           {
-            value,
+            value: isSecret ? "" : value,
+            encryptedValue: isSecret ? encryptSecret(value) : "",
             maskedPreview: isSecret ? maskSecret(value) : value,
             description,
             isSecret,
@@ -637,8 +706,8 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
       "Only claim that an operation succeeded when its tool returns a success result. If a tool reports an error, clearly report the failure and do not imply the change was made.",
       "For general questions, distinguish established information from estimates. You do not have live web access; say so when an answer depends on current external facts instead of inventing an up-to-date answer.",
       "Do not infer that an email was delivered, a phone call was placed, or a remote HTTP change succeeded beyond the exact result returned by the relevant tool.",
-      "Available workflow step types: ai, http, condition, delay, email, call, table. Available trigger modes: manual, schedule, webhook.",
-      "Dynamic variables supported in steps: {{ai_output}}, {{http.body}}, {{http.status}}, {{trigger.payload}}, {{trigger.type}}, {{last_output}}, {{workflow.name}}, {{var.KEY}}, {{cred.ALIAS}}, {{table.SLUG}}.",
+      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email, call, table (including append_many), and value (set/get/delete). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
+      "Dynamic variables supported in steps: {{ai_output}}, {{agent_output}}, {{http.body}}, {{http.status}}, {{trigger.payload}}, {{trigger.message}}, {{trigger.sessionId}}, {{trigger.type}}, {{last_output}}, {{workflow.name}}, {{var.KEY}}, {{cred.ALIAS}}, {{table.SLUG}}.",
       "Never expose or ask for raw secret credentials or passwords; refer to credentials by {{cred.alias}}.",
       "Keep replies clear, well-structured with short headings, **bold** key values, and concise bullet lists.",
       `Current workspace: ${selectedWorkspace?.name || "not selected"} (ID: ${selectedWorkspace ? String(selectedWorkspace._id) : "none"}).`,

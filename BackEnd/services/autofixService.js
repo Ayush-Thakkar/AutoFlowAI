@@ -28,7 +28,8 @@ async function getEditableWorkflow(userId, workflowId) {
 async function listSuspectedWorkflows(userId) {
   const sharedOwners = await getSharedOwners(userId);
   const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
-  const accessibleWorkflows = await Workflow.find({ $or: [{ owner: userId }, ...adminScope] }).select("_id").lean();
+  const editableScope = { $or: [{ owner: userId }, ...adminScope] };
+  const accessibleWorkflows = await Workflow.find(editableScope).select("_id").lean();
   const recentFailures = await ExecutionHistory.find({
     workflow: { $in: accessibleWorkflows.map((workflow) => workflow._id) },
     status: "Failed",
@@ -54,10 +55,14 @@ async function listSuspectedWorkflows(userId) {
   }
 
   const workflowsWithFailedStatus = await Workflow.find({
-    owner: { $in: editableOwnerIds },
-    $or: [
-      { _id: { $in: [...failuresByWorkflow.keys()] } },
-      { "actions.executionStatus": "Failed" },
+    $and: [
+      editableScope,
+      {
+        $or: [
+          { _id: { $in: [...failuresByWorkflow.keys()] } },
+          { "actions.executionStatus": "Failed" },
+        ],
+      },
     ],
   })
     .sort({ updatedAt: -1 })
@@ -94,6 +99,15 @@ function sanitizeActionsForAi(actions) {
     aiMode: action.aiMode || "summarize",
     aiPrompt: action.aiPrompt || "",
     aiInput: (action.aiInput || "").slice(0, 600),
+    agentModel: action.agentModel || "",
+    agentInstructions: (action.agentInstructions || "").slice(0, 600),
+    agentInput: (action.agentInput || "").slice(0, 600),
+    agentTools: action.agentTools || [],
+    agentMemoryMode: action.agentMemoryMode || "none",
+    agentMemoryKey: action.agentMemoryKey || "",
+    agentMemoryWindow: action.agentMemoryWindow || 10,
+    agentOutputFormat: action.agentOutputFormat || "text",
+    agentMaxTurns: action.agentMaxTurns || 5,
     httpMethod: action.httpMethod || "POST",
     httpUrl: action.httpUrl || "",
     // Mask header values so secrets are never leaked to the LLM.
@@ -106,6 +120,10 @@ function sanitizeActionsForAi(actions) {
     tableSlug: action.tableSlug || "",
     tableOperation: action.tableOperation || "read",
     tableRowData: (action.tableRowData || "").slice(0, 400),
+    valueOperation: action.valueOperation || "set",
+    valueKey: action.valueKey || "",
+    valueType: action.valueType || "text",
+    valueData: (action.valueData || "").slice(0, 400),
     executionStatus: action.executionStatus,
     executionError: action.executionError || "",
   }));
@@ -155,7 +173,7 @@ async function diagnoseWorkflowFailure(userId, workflowId) {
     '  "summaryOfChanges": ["Short description of change 1"],',
     '  "proposedPatch": {',
     '    "status": "Active" | "Paused" (optional),',
-    '    "triggerMode": "manual" | "schedule" | "webhook" (optional),',
+    '    "triggerMode": "manual" | "schedule" | "webhook" | "chat" (optional),',
     '    "actions": [ ...full updated actions array keeping untouched fields intact... ] (optional)',
     "  }",
     "}",
@@ -210,6 +228,11 @@ async function diagnoseWorkflowFailure(userId, workflowId) {
       if (original && (nextAction.httpHeaders === "[CONFIGURED_HEADERS]" || nextAction.httpHeaders === undefined)) {
         nextAction.httpHeaders = original.httpHeaders || "";
       }
+      if (original && original.type === "agent") {
+        for (const field of ["agentModel", "agentInstructions", "agentInput", "agentTools", "agentMemoryMode", "agentMemoryKey", "agentMemoryWindow", "agentOutputFormat", "agentMaxTurns"]) {
+          if (nextAction[field] === undefined) nextAction[field] = original[field];
+        }
+      }
       return nextAction;
     });
   }
@@ -240,7 +263,7 @@ async function applyWorkflowFix(userId, workflowId, proposedPatch, getWorkflowIn
     category: workflow.category,
     tags: workflow.tags,
     status: ["Active", "Paused"].includes(proposedPatch.status) ? proposedPatch.status : workflow.status,
-    triggerMode: ["schedule", "manual", "webhook"].includes(proposedPatch.triggerMode)
+    triggerMode: ["schedule", "manual", "webhook", "chat"].includes(proposedPatch.triggerMode)
       ? proposedPatch.triggerMode
       : workflow.triggerMode,
     triggerAt: workflow.triggerAt,

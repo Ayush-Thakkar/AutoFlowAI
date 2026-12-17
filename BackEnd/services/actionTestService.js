@@ -1,25 +1,28 @@
 const { isEmailConfigured, sendEmailAction } = require("./emailService");
 const { runAiAction, renderVariables } = require("./aiService");
+const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
 const { evaluateCondition } = require("./workflowExecutionService");
-const { loadPersonalContext, runTableAction } = require("./personalContextService");
+const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
 const DataTable = require("../models/DataTable");
 
-const ALLOWED_ACTIONS = new Set(["email", "call", "ai", "http", "condition", "delay", "table"]);
+const ALLOWED_ACTIONS = new Set(["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]);
 
 function summarizeTestedStep(action) {
   if (!action) return "";
   if (action.type === "email") return action.recipientEmail || action.subject || "Email step";
   if (action.type === "call") return action.recipientPhone || "Phone call step";
   if (action.type === "ai") return `AI · ${action.aiMode || "summarize"}`;
+  if (action.type === "agent") return `AI Agent · ${action.agentModel || "default model"}`;
   if (action.type === "http") return `${action.httpMethod || "GET"} ${action.httpUrl || ""}`.trim();
   if (action.type === "condition") return `${action.conditionSource || "last_output"} ${action.conditionOperator || "contains"}`;
   if (action.type === "delay") return `${action.delaySeconds || 5}s wait`;
   if (action.type === "table") return `${action.tableOperation || "read"} ${action.tableSlug || "data table"}`;
+  if (action.type === "value") return `${action.valueOperation || "set"} ${action.valueKey || "value"}`;
   return action.type;
 }
 
-async function testWorkflowAction(action, { sampleInput = "", workflowName = "Workflow test", userId = null } = {}) {
+async function testWorkflowAction(action, { sampleInput = "", workflowName = "Workflow test", userId = null, dataOwnerId = null, workspaceId = null } = {}) {
   if (!action || !ALLOWED_ACTIONS.has(action.type)) {
     const error = new Error("Choose a valid workflow action to test.");
     error.status = 400;
@@ -27,20 +30,28 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
   }
 
   const startedAt = Date.now();
-  const personalContext = userId ? await loadPersonalContext(userId) : { variables: {}, credentials: {}, tables: {} };
+  const storageOwner = dataOwnerId || userId;
+  const personalContext = storageOwner ? await loadPersonalContext(storageOwner) : { variables: {}, credentials: {}, tables: {} };
   const context = {
     triggerType: "test",
     triggerPayloadText: sampleInput,
+    triggerMessage: sampleInput,
+    triggerSessionId: "test",
     aiOutput: sampleInput,
+    agentOutput: "",
     httpBody: sampleInput,
     httpStatus: "",
     lastOutput: sampleInput,
     workflowName,
+    ownerId: storageOwner,
+    workspaceId,
+    values: {},
     ...personalContext,
   };
   let output = "";
   let status = "Completed";
   let launchUrl = "";
+  let toolTrace = [];
 
   if (action.type === "email") {
     const renderedRecipient = renderVariables(String(action.recipientEmail || "").trim(), context);
@@ -81,6 +92,15 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
       throw error;
     }
     output = await runAiAction(action, context);
+  } else if (action.type === "agent") {
+    const agentResult = await runAgentAction(action, context, {
+      ownerId: storageOwner,
+      workspaceId,
+      workflowId: null,
+      persistMemory: false,
+    });
+    output = agentResult.output;
+    toolTrace = agentResult.trace || [];
   } else if (action.type === "http") {
     if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "GET").toUpperCase())) {
       const error = new Error("Choose a supported HTTP method before testing this step.");
@@ -91,7 +111,7 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
     context.httpStatus = String(response.status);
     output = `HTTP ${response.status}\n\n${response.body || "The endpoint returned an empty response."}`;
   } else if (action.type === "condition") {
-    if (!["last_output", "ai_output", "http_body", "trigger_payload"].includes(action.conditionSource || "last_output")
+    if (!["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"].includes(action.conditionSource || "last_output")
       || !["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator || "contains")) {
       const error = new Error("Choose a valid condition source and operator before testing this step.");
       error.status = 400;
@@ -118,9 +138,9 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
       error.status = 401;
       throw error;
     }
-    if (action.tableOperation === "append") {
+    if (["append", "append_many"].includes(action.tableOperation)) {
       const slug = String(action.tableSlug || "").trim().toLowerCase();
-      const table = await DataTable.findOne({ owner: userId, slug }).select("name rows");
+      const table = await DataTable.findOne({ owner: storageOwner, slug }).select("name rows");
       if (!table) {
         const error = new Error(`Data table "${slug || ""}" was not found in your Personal Data Tables.`);
         error.status = 400;
@@ -134,7 +154,16 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
 
       const rendered = renderVariables(String(action.tableRowData || "").trim(), context);
       let rowPreview;
-      if (!rendered) {
+      if (action.tableOperation === "append_many") {
+        let parsed;
+        try { parsed = JSON.parse(rendered || context.lastOutput || ""); }
+        catch { throw Object.assign(new Error("Bulk append needs a JSON array of row objects."), { status: 400 }); }
+        if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 100 || parsed.some((row) => !row || typeof row !== "object" || Array.isArray(row))) {
+          throw Object.assign(new Error("Bulk append needs 1 to 100 JSON object rows."), { status: 400 });
+        }
+        if (table.rows.length + parsed.length > 500) throw Object.assign(new Error(`Data table "${table.name}" would exceed its 500-row limit.`), { status: 400 });
+        rowPreview = parsed;
+      } else if (!rendered) {
         rowPreview = {
           output: context.lastOutput || context.aiOutput || context.httpBody || context.triggerPayloadText || "",
           createdAt: "<test timestamp>",
@@ -150,14 +179,32 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
         }
       }
       status = "Ready";
-      output = `Test preview only — no row was added to "${table.name}".\n${JSON.stringify(rowPreview, null, 2)}`;
+      output = `Test preview only — no rows were added to "${table.name}".\n${JSON.stringify(rowPreview, null, 2)}`;
     } else {
-      const tableResult = await runTableAction(action, userId, context);
+      const tableResult = await runTableAction(action, storageOwner, context);
       output = tableResult.output;
+    }
+  } else if (action.type === "value") {
+    if (!userId || !workspaceId) throw Object.assign(new Error("Select a workspace before testing stored values."), { status: 400 });
+    if (action.valueOperation === "get") {
+      const result = await runValueAction(action, { ownerId: storageOwner, workspaceId, context, preview: true });
+      output = result.output;
+    } else {
+      const result = await runValueAction(action, { ownerId: storageOwner, workspaceId, context, preview: true });
+      status = "Ready";
+      output = result.output;
     }
   }
 
-  return { test: true, type: action.type, status, output, launchUrl, durationMs: Date.now() - startedAt };
+  return {
+    test: true,
+    type: action.type,
+    status,
+    output,
+    launchUrl,
+    durationMs: Date.now() - startedAt,
+    ...(toolTrace.length ? { toolTrace } : {}),
+  };
 }
 
 module.exports = { testWorkflowAction, summarizeTestedStep };

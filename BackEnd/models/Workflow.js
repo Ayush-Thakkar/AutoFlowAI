@@ -3,7 +3,7 @@ const mongoose = require("mongoose");
 const workflowActionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["email", "call", "ai", "http", "condition", "delay", "table"],
+    enum: ["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"],
     required: true,
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
@@ -17,6 +17,18 @@ const workflowActionSchema = new mongoose.Schema({
   },
   aiPrompt: { type: String, trim: true, maxlength: 1000, default: "" },
   aiInput: { type: String, trim: true, maxlength: 15000, default: "" },
+  agentModel: { type: String, trim: true, maxlength: 120, default: "" },
+  agentInstructions: { type: String, trim: true, maxlength: 4000, default: "" },
+  agentInput: { type: String, trim: true, maxlength: 15000, default: "" },
+  agentTools: {
+    type: [{ type: String, enum: ["http_request", "table_read", "table_append", "value_get", "value_set", "value_delete"] }],
+    default: [],
+  },
+  agentMemoryMode: { type: String, enum: ["none", "buffer"], default: "none" },
+  agentMemoryKey: { type: String, trim: true, maxlength: 200, default: "" },
+  agentMemoryWindow: { type: Number, min: 2, max: 50, default: 10 },
+  agentOutputFormat: { type: String, enum: ["text", "json"], default: "text" },
+  agentMaxTurns: { type: Number, min: 1, max: 10, default: 5 },
   httpMethod: {
     type: String,
     enum: ["GET", "POST", "PUT", "PATCH", "DELETE"],
@@ -27,7 +39,7 @@ const workflowActionSchema = new mongoose.Schema({
   httpBody: { type: String, trim: true, maxlength: 10000, default: "" },
   conditionSource: {
     type: String,
-    enum: ["last_output", "ai_output", "http_body", "trigger_payload"],
+    enum: ["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"],
     default: "last_output",
   },
   conditionOperator: {
@@ -38,8 +50,12 @@ const workflowActionSchema = new mongoose.Schema({
   conditionValue: { type: String, trim: true, maxlength: 500, default: "" },
   delaySeconds: { type: Number, min: 1, max: 300, default: 5 },
   tableSlug: { type: String, trim: true, lowercase: true, maxlength: 60, default: "" },
-  tableOperation: { type: String, enum: ["read", "append"], default: "read" },
+  tableOperation: { type: String, enum: ["read", "append", "append_many"], default: "read" },
   tableRowData: { type: String, trim: true, maxlength: 10000, default: "" },
+  valueOperation: { type: String, enum: ["set", "get", "delete"], default: "set" },
+  valueKey: { type: String, trim: true, lowercase: true, maxlength: 60, default: "" },
+  valueType: { type: String, enum: ["text", "number", "boolean", "json"], default: "text" },
+  valueData: { type: String, trim: true, maxlength: 10000, default: "" },
   lastOutput: { type: String, default: "" },
   lastAttemptedFor: { type: Date, default: null },
   executionStatus: {
@@ -84,7 +100,7 @@ const workflowSchema = new mongoose.Schema(
     },
     triggerMode: {
       type: String,
-      enum: ["schedule", "manual", "webhook"],
+      enum: ["schedule", "manual", "webhook", "chat"],
       default: "schedule",
     },
     webhookToken: {

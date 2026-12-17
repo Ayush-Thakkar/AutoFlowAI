@@ -8,6 +8,7 @@ const NodeTestExecution = require("../models/NodeTestExecution");
 const { getSharedOwners } = require("../services/sharedAccessService");
 const { executeWorkflow } = require("../services/workflowExecutionService");
 const { testWorkflowAction, summarizeTestedStep } = require("../services/actionTestService");
+const { AGENT_TOOL_NAMES } = require("../services/agentNodeService");
 
 const actionTestsByUser = new Map();
 
@@ -42,7 +43,7 @@ function hideMemberWorkflowDetails(workflow) {
 function sanitizeVisualGraph(rawGraph) {
   if (!rawGraph || typeof rawGraph !== "object") return { nodes: [], edges: [] };
   const nodes = Array.isArray(rawGraph.nodes)
-    ? rawGraph.nodes.slice(0, 50).map((node) => ({
+    ? rawGraph.nodes.map((node) => ({
       id: String(node.id || "").slice(0, 80),
       type: String(node.type || "default").slice(0, 40),
       position: {
@@ -53,7 +54,7 @@ function sanitizeVisualGraph(rawGraph) {
     })).filter((node) => node.id)
     : [];
   const edges = Array.isArray(rawGraph.edges)
-    ? rawGraph.edges.slice(0, 100).map((edge) => ({
+    ? rawGraph.edges.map((edge) => ({
       id: String(edge.id || "").slice(0, 120),
       source: String(edge.source || "").slice(0, 80),
       target: String(edge.target || "").slice(0, 80),
@@ -62,11 +63,51 @@ function sanitizeVisualGraph(rawGraph) {
   return { nodes, edges };
 }
 
+function validateLinearVisualGraph(graph) {
+  const nodeIds = new Set(graph.nodes.map(({ id }) => id));
+  const incoming = new Map();
+  const outgoing = new Map();
+  for (const edge of graph.edges) {
+    if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) {
+      const error = new Error("Canvas connections must point to existing workflow steps.");
+      error.status = 400;
+      throw error;
+    }
+    const outCount = (outgoing.get(edge.source) || 0) + 1;
+    const inCount = (incoming.get(edge.target) || 0) + 1;
+    if (outCount > 1 || inCount > 1) {
+      const error = new Error("Workflow execution is sequential. Branches are not supported; connect each step to one next step.");
+      error.status = 400;
+      throw error;
+    }
+    outgoing.set(edge.source, outCount);
+    incoming.set(edge.target, inCount);
+  }
+
+  const nextByNode = new Map(graph.edges.map(({ source, target }) => [source, target]));
+  const completed = new Set();
+  for (const start of nodeIds) {
+    if (completed.has(start)) continue;
+    const path = new Set();
+    let current = start;
+    while (current && !completed.has(current)) {
+      if (path.has(current)) {
+        const error = new Error("Workflow canvas loops are not supported. Connect steps in one direction without cycles.");
+        error.status = 400;
+        throw error;
+      }
+      path.add(current);
+      current = nextByNode.get(current);
+    }
+    for (const id of path) completed.add(id);
+  }
+}
+
 function getWorkflowInput(body) {
   const triggerAt = body.triggerAt || null;
   const recurrence = body.recurrence || "once";
   const timeZone = body.timeZone || "UTC";
-  const triggerMode = ["schedule", "manual", "webhook"].includes(body.triggerMode)
+  const triggerMode = ["schedule", "manual", "webhook", "chat"].includes(body.triggerMode)
     ? body.triggerMode
     : (triggerAt ? "schedule" : "manual");
   const category = typeof body.category === "string" ? body.category.trim() : "General";
@@ -114,13 +155,24 @@ function getWorkflowInput(body) {
     aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
     aiPrompt: (action.aiPrompt || "").trim(),
     aiInput: (action.aiInput || "").trim(),
+    agentModel: String(action.agentModel || "").trim().slice(0, 120),
+    agentInstructions: String(action.agentInstructions || "").trim().slice(0, 4000),
+    agentInput: String(action.agentInput || "").trim().slice(0, 15000),
+    agentTools: Array.isArray(action.agentTools)
+      ? [...new Set(action.agentTools.map((tool) => String(tool).trim()).filter((tool) => AGENT_TOOL_NAMES.includes(tool)))]
+      : [],
+    agentMemoryMode: action.agentMemoryMode === "buffer" ? "buffer" : "none",
+    agentMemoryKey: String(action.agentMemoryKey || "").trim().slice(0, 200),
+    agentMemoryWindow: Math.min(Math.max(Number.parseInt(action.agentMemoryWindow, 10) || 10, 2), 50),
+    agentOutputFormat: action.agentOutputFormat === "json" ? "json" : "text",
+    agentMaxTurns: Math.min(Math.max(Number.parseInt(action.agentMaxTurns, 10) || 5, 1), 10),
     httpMethod: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "POST").toUpperCase())
       ? String(action.httpMethod || "POST").toUpperCase()
       : "POST",
     httpUrl: (action.httpUrl || "").trim(),
     httpHeaders: (action.httpHeaders || "").trim(),
     httpBody: (action.httpBody || "").trim(),
-    conditionSource: ["last_output", "ai_output", "http_body", "trigger_payload"].includes(action.conditionSource)
+    conditionSource: ["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"].includes(action.conditionSource)
       ? action.conditionSource
       : "last_output",
     conditionOperator: ["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator)
@@ -129,8 +181,12 @@ function getWorkflowInput(body) {
     conditionValue: (action.conditionValue || "").trim(),
     delaySeconds: Math.min(Math.max(Number(action.delaySeconds || 5), 1), 300),
     tableSlug: (action.tableSlug || "").trim().toLowerCase(),
-    tableOperation: action.tableOperation === "append" ? "append" : "read",
+    tableOperation: ["append", "append_many"].includes(action.tableOperation) ? action.tableOperation : "read",
     tableRowData: (action.tableRowData || "").trim(),
+    valueOperation: ["set", "get", "delete"].includes(action.valueOperation) ? action.valueOperation : "set",
+    valueKey: String(action.valueKey || "").trim().toLowerCase(),
+    valueType: ["text", "number", "boolean", "json"].includes(action.valueType) ? action.valueType : "text",
+    valueData: String(action.valueData || "").trim(),
   })) : [];
 
   // Keep workflows created with the old email-reminder form working.
@@ -143,6 +199,15 @@ function getWorkflowInput(body) {
       aiMode: "summarize",
       aiPrompt: "",
       aiInput: "",
+      agentModel: "",
+      agentInstructions: "",
+      agentInput: "",
+      agentTools: [],
+      agentMemoryMode: "none",
+      agentMemoryKey: "",
+      agentMemoryWindow: 10,
+      agentOutputFormat: "text",
+      agentMaxTurns: 5,
       httpMethod: "POST",
       httpUrl: "",
       httpHeaders: "",
@@ -154,6 +219,10 @@ function getWorkflowInput(body) {
       tableSlug: "",
       tableOperation: "read",
       tableRowData: "",
+      valueOperation: "set",
+      valueKey: "",
+      valueType: "text",
+      valueData: "",
     });
   }
 
@@ -165,7 +234,7 @@ function getWorkflowInput(body) {
 
   for (let index = 0; index < actions.length; index += 1) {
     const action = actions[index];
-    if (!["email", "call", "ai", "http", "condition", "delay", "table"].includes(action.type)) {
+    if (!["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
       const error = new Error("Unsupported workflow action type.");
       error.status = 400;
       throw error;
@@ -185,9 +254,18 @@ function getWorkflowInput(body) {
       error.status = 400;
       throw error;
     }
-    const hasUpstreamData = triggerMode === "webhook" || actions.slice(0, index).some((prev) => prev.type === "http" || prev.type === "ai");
+    const hasUpstreamData = ["webhook", "chat"].includes(triggerMode) || actions.slice(0, index).some((prev) =>
+      prev.type === "http" || prev.type === "ai" || prev.type === "agent"
+      || (prev.type === "table" && prev.tableOperation === "read")
+      || (prev.type === "value" && prev.valueOperation === "get")
+    );
     if (action.type === "ai" && !action.aiInput && !action.aiPrompt && !hasUpstreamData) {
       const error = new Error("Add text to summarize or a prompt for every AI action.");
+      error.status = 400;
+      throw error;
+    }
+    if (action.type === "agent" && !action.agentInstructions && !action.agentInput && !hasUpstreamData) {
+      const error = new Error("Add instructions or input for every Agent action.");
       error.status = 400;
       throw error;
     }
@@ -225,9 +303,22 @@ function getWorkflowInput(body) {
       error.status = 400;
       throw error;
     }
+    if (action.type === "value") {
+      if (!/^[a-z][a-z0-9_-]{0,59}$/.test(action.valueKey) || ["__proto__", "constructor", "prototype"].includes(action.valueKey)) {
+        const error = new Error("Stored value keys must start with a letter and contain only letters, numbers, underscores, or hyphens.");
+        error.status = 400;
+        throw error;
+      }
+      if (action.valueOperation === "set" && !action.valueData) {
+        const error = new Error("Enter a value to store.");
+        error.status = 400;
+        throw error;
+      }
+    }
   }
 
   const visualGraph = body.visualGraph !== undefined ? sanitizeVisualGraph(body.visualGraph) : undefined;
+  if (visualGraph) validateLinearVisualGraph(visualGraph);
 
   return {
     name: body.name,
@@ -344,6 +435,15 @@ async function updateWorkflow(req, res, next) {
       aiMode: action.aiMode || "summarize",
       aiPrompt: action.aiPrompt || "",
       aiInput: action.aiInput || "",
+      agentModel: action.agentModel || "",
+      agentInstructions: action.agentInstructions || "",
+      agentInput: action.agentInput || "",
+      agentTools: action.agentTools || [],
+      agentMemoryMode: action.agentMemoryMode || "none",
+      agentMemoryKey: action.agentMemoryKey || "",
+      agentMemoryWindow: action.agentMemoryWindow || 10,
+      agentOutputFormat: action.agentOutputFormat || "text",
+      agentMaxTurns: action.agentMaxTurns || 5,
       httpMethod: action.httpMethod || "POST",
       httpUrl: action.httpUrl || "",
       httpHeaders: action.httpHeaders || "",
@@ -355,6 +455,10 @@ async function updateWorkflow(req, res, next) {
       tableSlug: action.tableSlug || "",
       tableOperation: action.tableOperation || "read",
       tableRowData: action.tableRowData || "",
+      valueOperation: action.valueOperation || "set",
+      valueKey: action.valueKey || "",
+      valueType: action.valueType || "text",
+      valueData: action.valueData || "",
     })));
     const newActions = JSON.stringify(input.actions);
     if (previousTriggerTime === nextTriggerTime && existingWorkflow.recurrence === input.recurrence && existingWorkflow.timeZone === input.timeZone) {
@@ -460,6 +564,15 @@ async function duplicateWorkflow(req, res, next) {
         aiMode: action.aiMode || "summarize",
         aiPrompt: action.aiPrompt || "",
         aiInput: action.aiInput || "",
+        agentModel: action.agentModel || "",
+        agentInstructions: action.agentInstructions || "",
+        agentInput: action.agentInput || "",
+        agentTools: action.agentTools || [],
+        agentMemoryMode: action.agentMemoryMode || "none",
+        agentMemoryKey: action.agentMemoryKey || "",
+        agentMemoryWindow: action.agentMemoryWindow || 10,
+        agentOutputFormat: action.agentOutputFormat || "text",
+        agentMaxTurns: action.agentMaxTurns || 5,
         httpMethod: action.httpMethod || "POST",
         httpUrl: action.httpUrl || "",
         httpHeaders: action.httpHeaders || "",
@@ -471,6 +584,10 @@ async function duplicateWorkflow(req, res, next) {
         tableSlug: action.tableSlug || "",
         tableOperation: action.tableOperation || "read",
         tableRowData: action.tableRowData || "",
+        valueOperation: action.valueOperation || "set",
+        valueKey: action.valueKey || "",
+        valueType: action.valueType || "text",
+        valueData: action.valueData || "",
       })),
       visualGraph: source.visualGraph || { nodes: [], edges: [] },
     });
@@ -526,6 +643,54 @@ async function runWorkflowNow(req, res, next) {
   }
 }
 
+async function chatWithWorkflow(req, res, next) {
+  try {
+    if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid workflow ID." });
+    const sharedOwners = await getSharedOwners(req.user._id);
+    const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const workflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminScope] });
+    if (!workflow) return res.status(404).json({ message: "Workflow not found or you do not have permission to chat with it." });
+    if (workflow.triggerMode !== "chat") {
+      return res.status(400).json({ message: "This workflow does not use the On Chat Message Received trigger." });
+    }
+    if (workflow.status !== "Active") {
+      return res.status(409).json({ message: "This workflow is paused. Activate it to receive chat messages." });
+    }
+    if (!workflow.actions?.length && !workflow.notificationEmail) {
+      return res.status(400).json({ message: "Add at least one action before chatting with this workflow." });
+    }
+    const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
+    if (!message || message.length > 2000) {
+      return res.status(400).json({ message: "Enter a chat message (up to 2,000 characters)." });
+    }
+    const sessionId = typeof req.body?.sessionId === "string" && req.body.sessionId.trim()
+      ? req.body.sessionId.trim().slice(0, 80)
+      : "default";
+
+    const runAt = new Date();
+    const { results, summaryOutput } = await executeWorkflow(workflow, {
+      triggerType: "chat",
+      runAt,
+      triggerPayload: { message, sessionId },
+      triggerMessage: message,
+      triggerSessionId: sessionId,
+    });
+    workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
+    const failedCount = results.filter((item) => item.status === "Failed").length;
+    res.json({
+      message: failedCount
+        ? `Workflow replied with ${failedCount} failed step${failedCount === 1 ? "" : "s"}.`
+        : "Workflow replied.",
+      workflow,
+      results,
+      reply: summaryOutput || [...results].reverse().find((item) => item.output)?.output || "",
+      sessionId,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
 async function testWorkflowActionController(req, res, next) {
   const startedAt = Date.now();
   const action = req.body?.action;
@@ -535,6 +700,8 @@ async function testWorkflowActionController(req, res, next) {
     : "Workflow draft";
   const workflowId = isValidId(req.body?.workflowId) ? req.body.workflowId : null;
   const workspaceId = isValidId(req.body?.workspaceId) ? req.body.workspaceId : null;
+  let resolvedWorkspaceId = workspaceId;
+  let dataOwnerId = req.user._id;
 
   try {
     const userKey = String(req.user._id);
@@ -549,6 +716,10 @@ async function testWorkflowActionController(req, res, next) {
     if (workflowId) {
       const sharedOwners = await getSharedOwners(req.user._id);
       const workflow = await Workflow.findById(workflowId).select("owner workspace");
+      if (workflow) {
+        dataOwnerId = workflow.owner;
+        resolvedWorkspaceId = workflow.workspace;
+      }
       if (workflow && String(workflow.owner) !== String(req.user._id)) {
         const access = sharedOwners.find(({ owner, workspaceIds }) => String(owner._id) === String(workflow.owner) && workspaceIds.includes(String(workflow.workspace)));
         if (!access || !access.workspaceIds.includes(String(workflow.workspace)) || access.role !== "admin") {
@@ -556,10 +727,11 @@ async function testWorkflowActionController(req, res, next) {
         }
       }
     }
-    if (workspaceId) {
-      const workspace = await Workspace.findById(workspaceId).select("owner");
+    if (resolvedWorkspaceId) {
+      const workspace = await Workspace.findById(resolvedWorkspaceId).select("owner");
+      if (workspace) dataOwnerId = workspace.owner;
       if (workspace && String(workspace.owner) !== String(req.user._id)) {
-        const shared = (await getSharedOwners(req.user._id)).find(({ owner, workspaceIds }) => String(owner._id) === String(workspace.owner) && workspaceIds.includes(String(workspaceId)));
+        const shared = (await getSharedOwners(req.user._id)).find(({ owner, workspaceIds }) => String(owner._id) === String(workspace.owner) && workspaceIds.includes(String(resolvedWorkspaceId)));
         if (!shared || shared.role !== "admin") return res.status(403).json({ message: "Members can view a workflow canvas but cannot test its steps." });
       }
     }
@@ -570,11 +742,13 @@ async function testWorkflowActionController(req, res, next) {
       sampleInput,
       workflowName,
       userId: req.user._id,
+      dataOwnerId,
+      workspaceId: resolvedWorkspaceId,
     });
 
     await NodeTestExecution.create({
       owner: req.user._id,
-      workspace: workspaceId,
+      workspace: resolvedWorkspaceId,
       workflow: workflowId,
       workflowName,
       actionType: action.type,
@@ -589,11 +763,11 @@ async function testWorkflowActionController(req, res, next) {
 
     res.json(result);
   } catch (error) {
-    if (action?.type && ["email", "call", "ai", "http", "condition", "delay", "table"].includes(action.type)) {
+    if (action?.type && ["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
       try {
         await NodeTestExecution.create({
           owner: req.user._id,
-          workspace: workspaceId,
+          workspace: resolvedWorkspaceId,
           workflow: workflowId,
           workflowName,
           actionType: action.type,
@@ -654,7 +828,7 @@ async function markCallOpened(req, res, next) {
       { $set: { status: "Opened" } }, { new: true }
     );
     if (!entry) return res.status(404).json({ message: "Ready call was not found." });
-    const workflowQuery = entry.triggerType === "manual"
+    const workflowQuery = ["manual", "chat"].includes(entry.triggerType)
       ? { _id: entry.workflow, owner: req.user._id, "actions._id": entry.actionId }
       : {
         _id: entry.workflow, owner: req.user._id, triggerAt: entry.scheduledFor,
@@ -672,4 +846,4 @@ async function markCallOpened(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened };
+module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened };

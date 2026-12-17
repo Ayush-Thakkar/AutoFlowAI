@@ -18,12 +18,14 @@ import {
 const ACTION_TYPE_OPTIONS = [
   { value: "all", label: "All step types" },
   { value: "ai", label: "AI" },
+  { value: "agent", label: "AI Agent" },
   { value: "http", label: "HTTP Request" },
   { value: "email", label: "Email" },
   { value: "call", label: "Phone Call" },
   { value: "condition", label: "Filter" },
   { value: "delay", label: "Delay" },
   { value: "table", label: "Data Table" },
+  { value: "value", label: "Stored Value" },
 ];
 
 export default function PersonalPanel({
@@ -227,8 +229,8 @@ export default function PersonalPanel({
                 <article className="personal-subcard" key={cap.id}>
                   <div className="personal-subcard-top">
                     <strong>{cap.platform}</strong>
-                    <span className={`status-pill ${cap.configured ? "status-active" : "status-paused"}`}>
-                      <i />{cap.configured ? "Connected" : "Not set"}
+                    <span className={`status-pill ${cap.statusLabel ? "status-paused" : cap.configured ? "status-active" : "status-paused"}`}>
+                      <i />{cap.statusLabel || (cap.configured ? "Connected" : "Not set")}
                     </span>
                   </div>
                   <small className="personal-meta">Account / Target: <b>{cap.account}</b></small>

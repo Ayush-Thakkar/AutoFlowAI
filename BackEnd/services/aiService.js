@@ -52,7 +52,10 @@ function renderVariables(text, context = {}) {
     .replaceAll("{{http.body}}", context.httpBody || "")
     .replaceAll("{{http.status}}", context.httpStatus ? String(context.httpStatus) : "")
     .replaceAll("{{trigger.payload}}", context.triggerPayloadText || "")
+    .replaceAll("{{trigger.message}}", context.triggerMessage || "")
+    .replaceAll("{{trigger.sessionId}}", context.triggerSessionId || "")
     .replaceAll("{{trigger.type}}", context.triggerType || "")
+    .replaceAll("{{agent_output}}", context.agentOutput || "")
     .replaceAll("{{last_output}}", context.lastOutput || "")
     .replaceAll("{{workflow.name}}", context.workflowName || "");
 
@@ -74,6 +77,12 @@ function renderVariables(text, context = {}) {
     return context.tables && Object.prototype.hasOwnProperty.call(context.tables, key)
       ? String(context.tables[key] ?? "")
       : "";
+  });
+
+  rendered = rendered.replace(/\{\{value\.([a-z][a-z0-9_-]{0,59})\}\}/gi, (_, name) => {
+    const key = String(name).toLowerCase();
+    const value = context.values && Object.prototype.hasOwnProperty.call(context.values, key) ? context.values[key] : "";
+    return typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
   });
 
   return rendered;

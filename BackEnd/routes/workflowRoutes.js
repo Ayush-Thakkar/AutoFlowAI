@@ -13,6 +13,7 @@ router.post("/", workflowController.createWorkflow);
 router.get("/", workflowController.getWorkflows);
 router.get("/:id/history", workflowController.getWorkflowHistory);
 router.post("/:id/run", workflowController.runWorkflowNow);
+router.post("/:id/chat", workflowController.chatWithWorkflow);
 router.post("/:id/webhook/regenerate", workflowController.regenerateWebhookToken);
 router.post("/:id/duplicate", workflowController.duplicateWorkflow);
 router.get("/:id", workflowController.getWorkflow);
