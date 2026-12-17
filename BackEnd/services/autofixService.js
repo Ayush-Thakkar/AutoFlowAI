@@ -12,10 +12,10 @@ async function getEditableWorkflow(userId, workflowId) {
     throw err;
   }
   const sharedOwners = await getSharedOwners(userId);
-  const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
+  const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
   const workflow = await Workflow.findOne({
     _id: workflowId,
-    owner: { $in: [userId, ...adminOwnerIds] },
+    $or: [{ owner: userId }, ...adminScope],
   });
   if (!workflow) {
     const err = new Error("Workflow not found or you do not have permission to fix it.");
@@ -27,11 +27,10 @@ async function getEditableWorkflow(userId, workflowId) {
 
 async function listSuspectedWorkflows(userId) {
   const sharedOwners = await getSharedOwners(userId);
-  const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-  const editableOwnerIds = [userId, ...adminOwnerIds];
-
+  const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+  const accessibleWorkflows = await Workflow.find({ $or: [{ owner: userId }, ...adminScope] }).select("_id").lean();
   const recentFailures = await ExecutionHistory.find({
-    owner: { $in: editableOwnerIds },
+    workflow: { $in: accessibleWorkflows.map((workflow) => workflow._id) },
     status: "Failed",
   })
     .sort({ attemptedAt: -1 })

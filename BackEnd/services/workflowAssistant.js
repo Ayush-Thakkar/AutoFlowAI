@@ -142,14 +142,15 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
   }
 
   const sharedOwners = await getSharedOwners(userId);
-  const accessibleOwnerIds = [userId, ...sharedOwners.map(({ owner }) => owner._id)];
-  const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-  const editableOwnerIds = [userId, ...adminOwnerIds];
+  const sharedWorkflowScope = sharedOwners.flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspace) => ({ owner: owner._id, workspace })));
+  const adminWorkflowScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspace) => ({ owner: owner._id, workspace })));
+  const readableWorkflowFilter = { $or: [{ owner: userId }, ...sharedWorkflowScope] };
+  const editableWorkflowFilter = { $or: [{ owner: userId }, ...adminWorkflowScope] };
 
   let selectedWorkspace = null;
   if (workspaceId) {
     if (!mongoose.isValidObjectId(workspaceId)) throw httpError(400, "Choose a valid workspace.");
-    selectedWorkspace = await Workspace.findOne({ _id: workspaceId, owner: { $in: accessibleOwnerIds } }).lean();
+    selectedWorkspace = await Workspace.findOne({ $or: [{ _id: workspaceId, owner: userId }, { _id: { $in: sharedOwners.flatMap(({ workspaceIds }) => workspaceIds) } }] }).lean();
     if (!selectedWorkspace) throw httpError(404, "Workspace not found or you do not have access to it.");
   }
 
@@ -167,7 +168,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     async execute({ allWorkspaces }) {
       const query = !allWorkspaces && selectedWorkspace
         ? { owner: selectedWorkspace.owner, workspace: selectedWorkspace._id }
-        : { owner: { $in: accessibleOwnerIds } };
+        : readableWorkflowFilter;
       const rows = await Workflow.find(query)
         .sort({ updatedAt: -1 })
         .limit(60)
@@ -196,8 +197,10 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     parameters: z.object({ workflowId: z.string() }),
     async execute({ workflowId }) {
       if (!mongoose.isValidObjectId(workflowId)) return "Invalid workflow ID.";
-      const workflow = await Workflow.findOne({ _id: workflowId, owner: { $in: accessibleOwnerIds } }).lean();
+      const workflow = await Workflow.findOne({ _id: workflowId, ...readableWorkflowFilter }).lean();
       if (!workflow) return "Workflow not found.";
+      const isMember = String(workflow.owner) !== String(userId) && !sharedOwners.some(({ owner, role, workspaceIds }) => String(owner._id) === String(workflow.owner) && role === "admin" && workspaceIds.includes(String(workflow.workspace)));
+      if (isMember) return JSON.stringify({ id: String(workflow._id), name: workflow.name, status: workflow.status, actionTypes: (workflow.actions || []).map((action) => action.type), details: "Step configuration is private to the workspace owner." });
       return JSON.stringify({
         id: String(workflow._id),
         name: workflow.name,
@@ -239,8 +242,10 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     parameters: z.object({ workflowId: z.string() }),
     async execute({ workflowId }) {
       if (!mongoose.isValidObjectId(workflowId)) return "Invalid workflow ID.";
-      const workflow = await Workflow.findOne({ _id: workflowId, owner: { $in: accessibleOwnerIds } }).select("_id owner").lean();
+      const workflow = await Workflow.findOne({ _id: workflowId, ...readableWorkflowFilter }).select("_id owner workspace").lean();
       if (!workflow) return "That workflow is not available to this account.";
+      const member = String(workflow.owner) !== String(userId) && !sharedOwners.some(({ owner, role, workspaceIds }) => String(owner._id) === String(workflow.owner) && role === "admin" && workspaceIds.includes(String(workflow.workspace)));
+      if (member) return "Members can view the workflow canvas but cannot access run history.";
       const entries = await ExecutionHistory.find({ workflow: workflow._id, owner: workflow.owner })
         .sort({ attemptedAt: -1 })
         .limit(20)
@@ -306,7 +311,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     async execute({ workflowId, ...patch }) {
       try {
         if (!mongoose.isValidObjectId(workflowId)) return "Invalid workflow ID.";
-        const existing = await Workflow.findOne({ _id: workflowId, owner: { $in: editableOwnerIds } });
+        const existing = await Workflow.findOne({ _id: workflowId, ...editableWorkflowFilter });
         if (!existing) return "Workflow not found or you do not have edit access.";
         const merged = {
           name: patch.name ?? existing.name,
@@ -376,7 +381,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     parameters: z.object({ workflowId: z.string() }),
     async execute({ workflowId }) {
       if (!mongoose.isValidObjectId(workflowId)) return "Invalid workflow ID.";
-      const deleted = await Workflow.findOneAndDelete({ _id: workflowId, owner: { $in: editableOwnerIds } });
+      const deleted = await Workflow.findOneAndDelete({ _id: workflowId, ...editableWorkflowFilter });
       if (!deleted) return "Workflow not found or you do not have permission to delete it.";
       await ExecutionHistory.updateMany(
         { workflow: deleted._id, owner: deleted.owner, actionType: "call", status: "Ready" },
@@ -397,7 +402,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     }),
     async execute({ workflowId, triggerPayloadJson }) {
       if (!mongoose.isValidObjectId(workflowId)) return "Invalid workflow ID.";
-      const workflow = await Workflow.findOne({ _id: workflowId, owner: { $in: editableOwnerIds } });
+      const workflow = await Workflow.findOne({ _id: workflowId, ...editableWorkflowFilter });
       if (!workflow) return "Workflow not found or you do not have permission to run it.";
       if (!workflow.actions?.length && !workflow.notificationEmail) return "This workflow has no steps configured.";
       let payload = null;
@@ -458,7 +463,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     }),
     async execute({ operation, workspaceId, name, status }) {
       if (operation === "list") {
-        const list = await Workspace.find({ owner: { $in: accessibleOwnerIds } }).sort({ createdAt: 1 }).lean();
+        const list = await Workspace.find({ $or: [{ owner: userId }, { _id: { $in: sharedOwners.flatMap(({ workspaceIds }) => workspaceIds) } }] }).sort({ createdAt: 1 }).lean();
         return JSON.stringify(list.map((w) => ({ id: String(w._id), name: w.name, isOwner: String(w.owner) === String(userId) })));
       }
       if (operation === "create") {
@@ -478,7 +483,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
       if (operation === "set_all_status") {
         const targetId = workspaceId || (selectedWorkspace ? String(selectedWorkspace._id) : "");
         if (!mongoose.isValidObjectId(targetId)) return "Provide a valid workspaceId.";
-        const ws = await Workspace.findOne({ _id: targetId, owner: { $in: editableOwnerIds } });
+        const ws = await Workspace.findOne({ $or: [{ _id: targetId, owner: userId }, { _id: { $in: adminWorkflowScope.map(({ workspace }) => workspace) } }] });
         if (!ws) return "Editable workspace not found.";
         const result = await Workflow.updateMany({ workspace: ws._id, owner: ws.owner }, { $set: { status } });
         refreshRequired = true;

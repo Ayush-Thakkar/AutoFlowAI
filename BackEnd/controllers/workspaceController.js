@@ -2,16 +2,16 @@ const mongoose = require("mongoose");
 const Workspace = require("../models/Workspace");
 const Workflow = require("../models/Workflow");
 const { ensureDefaultWorkspace } = require("../services/workspaceService");
-const { getSharedOwners, getSharedOwnerIds } = require("../services/sharedAccessService");
+const { getSharedOwners } = require("../services/sharedAccessService");
 
 async function listWorkspaces(req, res, next) {
   try {
     const sharedOwners = await getSharedOwners(req.user._id);
-    const rolesByOwner = new Map(sharedOwners.map(({ owner, role }) => [String(owner._id), role]));
-    const ownerIds = [req.user._id, ...sharedOwners.map(({ owner }) => owner._id)];
-    for (const ownerId of ownerIds) await ensureDefaultWorkspace(ownerId);
+    const rolesByWorkspace = new Map(sharedOwners.flatMap(({ owner, role, workspaceIds }) => workspaceIds.map((workspaceId) => [workspaceId, role])));
+    await ensureDefaultWorkspace(req.user._id);
 
-    const workspaces = await Workspace.find({ owner: { $in: ownerIds } }).populate("owner", "name email").sort({ createdAt: 1 });
+    const sharedWorkspaceIds = sharedOwners.flatMap(({ workspaceIds }) => workspaceIds);
+    const workspaces = await Workspace.find({ $or: [{ owner: req.user._id }, { _id: { $in: sharedWorkspaceIds } }] }).populate("owner", "name email").sort({ createdAt: 1 });
     const ownedCount = workspaces.filter((workspace) => String(workspace.owner?._id || workspace.owner) === String(req.user._id)).length;
     const counts = await Promise.all(workspaces.map((workspace) => Workflow.countDocuments({ workspace: workspace._id })));
     res.json({
@@ -20,7 +20,7 @@ async function listWorkspaces(req, res, next) {
         ownerId: String(workspace.owner?._id || workspace.owner),
         name: workspace.name,
         ownerName: workspace.owner?.name || "",
-        accessRole: String(workspace.owner?._id || workspace.owner) === String(req.user._id) ? "owner" : rolesByOwner.get(String(workspace.owner?._id || workspace.owner)),
+        accessRole: String(workspace.owner?._id || workspace.owner) === String(req.user._id) ? "owner" : rolesByWorkspace.get(String(workspace._id)),
         isOwner: String(workspace.owner?._id || workspace.owner) === String(req.user._id),
         workflowCount: counts[index],
       })),
@@ -95,9 +95,9 @@ async function createWorkspace(req, res, next) {
 async function getWorkspace(req, res, next) {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ message: "Invalid workspace ID." });
-    const sharedOwnerIds = await getSharedOwnerIds(req.user._id);
-    const allowedOwnerIds = [req.user._id, ...sharedOwnerIds];
-    const workspace = await Workspace.findOne({ _id: req.params.id, owner: { $in: allowedOwnerIds } });
+    const sharedOwners = await getSharedOwners(req.user._id);
+    const allowedWorkspaceIds = sharedOwners.flatMap(({ workspaceIds }) => workspaceIds);
+    const workspace = await Workspace.findOne({ $or: [{ _id: req.params.id, owner: req.user._id }, { _id: { $in: allowedWorkspaceIds } }] });
     if (!workspace) return res.status(404).json({ message: "Workspace not found." });
     res.json(workspace);
   } catch (error) { next(error); }
@@ -113,7 +113,7 @@ async function setWorkspaceWorkflowStatus(req, res, next) {
     const ownerId = String(workspace.owner);
     const isOwner = ownerId === String(req.user._id);
     const sharedOwners = await getSharedOwners(req.user._id);
-    const isAdmin = sharedOwners.some(({ owner: sharedOwner, role }) => String(sharedOwner._id) === ownerId && role === "admin");
+    const isAdmin = sharedOwners.some(({ owner: sharedOwner, role, workspaceIds }) => String(sharedOwner._id) === ownerId && role === "admin" && workspaceIds.includes(String(workspace._id)));
     if (!isOwner && !isAdmin) return res.status(403).json({ message: "Only workspace owners and admins can manage workflows." });
     const result = await Workflow.updateMany({ workspace: workspace._id, owner: workspace.owner }, { $set: { status } });
     res.json({ status, modifiedCount: result.modifiedCount, message: `All workflows are now ${status.toLowerCase()}.` });

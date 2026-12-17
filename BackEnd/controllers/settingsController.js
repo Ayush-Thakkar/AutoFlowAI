@@ -1,6 +1,8 @@
 const crypto = require("crypto");
+const mongoose = require("mongoose");
 const User = require("../models/User");
 const PartnerInvite = require("../models/PartnerInvite");
+const Workspace = require("../models/Workspace");
 const { createPasswordHash, passwordMatches } = require("../services/authService");
 const { sendPartnerInvite, sendPartnerAccepted } = require("../services/emailService");
 const { getSharedOwners } = require("../services/sharedAccessService");
@@ -13,7 +15,26 @@ async function getAccessOwner(req, ownerId) {
   const id = ownerId || String(req.user._id);
   const isSelf = id === String(req.user._id);
   if (isSelf) return User.findById(id);
-  return User.findOne({ _id: id, allowedPartners: { $elemMatch: { user: req.user._id, role: "admin" } } });
+  return User.findOne({
+    _id: id,
+    allowedPartners: {
+      $elemMatch: {
+        user: req.user._id,
+        $or: [{ role: "admin" }, { workspaceRoles: { $elemMatch: { role: "admin" } } }],
+      },
+    },
+  });
+}
+
+async function canManageWorkspace(req, ownerId, workspaceId) {
+  if (!workspaceId || !mongoose.isValidObjectId(workspaceId)) return false;
+  if (String(ownerId) === String(req.user._id)) {
+    return Boolean(await Workspace.exists({ _id: workspaceId, owner: req.user._id }));
+  }
+  const shared = (await getSharedOwners(req.user._id)).find(({ owner, role, workspaceIds }) =>
+    String(owner._id) === String(ownerId) && role === "admin" && workspaceIds.includes(String(workspaceId))
+  );
+  return Boolean(shared);
 }
 
 async function updateProfile(req, res, next) {
@@ -54,12 +75,20 @@ async function listPartners(req, res, next) {
   try {
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
-    const user = await owner.populate("allowedPartners.user", "name email");
-    const pending = await PartnerInvite.find({ owner: owner._id, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] }).select("email role status expiresAt rejectedAt createdAt");
     const sharedOwners = await getSharedOwners(req.user._id);
-    const adminOwners = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner);
+    let allowedIds;
+    if (String(owner._id) === String(req.user._id)) {
+      allowedIds = (await Workspace.find({ owner: owner._id }).sort({ createdAt: 1 }).select("_id name")).map((ws) => ({ id: String(ws._id), name: ws.name }));
+    } else {
+      const workspaceIds = sharedOwners.filter(({ owner: item, role }) => String(item._id) === String(owner._id) && role === "admin").flatMap(({ workspaceIds: ids }) => ids);
+      allowedIds = (await Workspace.find({ _id: { $in: workspaceIds } }).select("_id name")).map((ws) => ({ id: String(ws._id), name: ws.name }));
+    }
+    const selectedWorkspaceId = allowedIds.some((ws) => ws.id === req.query.workspaceId) ? req.query.workspaceId : allowedIds[0]?.id;
+    const user = await owner.populate("allowedPartners.user", "name email");
+    const pending = await PartnerInvite.find({ owner: owner._id, workspace: selectedWorkspaceId, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] }).select("email role status expiresAt rejectedAt createdAt workspace");
+    const adminOwners = [...new Map(sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => [String(owner._id), owner])).values()];
     const accessAccounts = [{ id: String(req.user._id), name: "My account" }, ...adminOwners.map((account) => ({ id: String(account._id), name: `${account.name}'s account` }))];
-    res.json({ partners: (user.allowedPartners || []).filter((p) => p.user).map((p) => ({ id: String(p.user._id), name: p.user.name, email: p.user.email, role: p.role })), pending, accessAccounts });
+    res.json({ partners: (user.allowedPartners || []).filter((p) => p.user && ((p.workspaceIds || []).length ? p.workspaceIds.some((id) => String(id) === selectedWorkspaceId) : selectedWorkspaceId === allowedIds[0]?.id)).map((p) => ({ id: String(p.user._id), name: p.user.name, email: p.user.email, role: (p.workspaceRoles || []).find((item) => String(item.workspace) === selectedWorkspaceId)?.role || p.role })), pending, accessAccounts, workspaces: allowedIds, workspaceId: selectedWorkspaceId || "" });
   } catch (error) { next(error); }
 }
 
@@ -71,14 +100,28 @@ async function invitePartner(req, res, next) {
     if (!["member", "admin"].includes(role)) return res.status(400).json({ message: "Choose member or admin access." });
     const owner = await getAccessOwner(req, req.body.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    const workspaceId = String(req.body.workspaceId || "");
+    const sharedAccess = String(owner._id) === String(req.user._id) ? null : (await getSharedOwners(req.user._id)).find(({ owner: item, role, workspaceIds: ids }) => String(item._id) === String(owner._id) && role === "admin" && ids.includes(workspaceId));
+    const permittedWorkspaceIds = String(owner._id) === String(req.user._id)
+      ? (await Workspace.find({ owner: owner._id }).select("_id")).map((ws) => String(ws._id))
+      : sharedAccess?.workspaceIds || [];
+    if (!workspaceId || !permittedWorkspaceIds.includes(workspaceId)) return res.status(400).json({ message: "Choose a workspace you can manage." });
     if (email === owner.email) return res.status(400).json({ message: "You cannot invite the account owner." });
     const existing = await User.findOne({ email }).select("_id");
-    if (existing && owner.allowedPartners.some((entry) => String(entry.user) === String(existing._id))) return res.status(409).json({ message: "This account already has access." });
+    if (existing) {
+      const existingAccess = owner.allowedPartners.find((entry) => String(entry.user) === String(existing._id));
+      let alreadyHasWorkspace = (existingAccess?.workspaceIds || []).some((id) => String(id) === workspaceId);
+      if (existingAccess && !(existingAccess.workspaceIds || []).length) {
+        const firstWorkspace = await Workspace.findOne({ owner: owner._id }).sort({ createdAt: 1 }).select("_id").lean();
+        alreadyHasWorkspace = String(firstWorkspace?._id || "") === workspaceId;
+      }
+      if (alreadyHasWorkspace) return res.status(409).json({ message: "This account already has access to that workspace." });
+    }
 
     const priorInvite = await PartnerInvite.findOne({ owner: owner._id, email });
     const now = new Date();
     if (priorInvite?.status === "pending" && priorInvite.expiresAt > now) {
-      return res.status(409).json({ message: "An invitation to this email is already pending." });
+      return res.status(409).json({ message: "An invitation to this email is already pending. Cancel or wait for it before sending another." });
     }
     if (priorInvite?.status === "rejected" && !priorInvite.cooldownClearedAt && priorInvite.expiresAt > now) {
       return res.status(429).json({ message: `This person rejected the invitation. You can invite them again after ${priorInvite.expiresAt.toLocaleString()}.` });
@@ -86,6 +129,7 @@ async function invitePartner(req, res, next) {
 
     const inviteValues = {
       owner: owner._id,
+      workspace: workspaceId,
       email,
       role,
       status: "pending",
@@ -112,11 +156,13 @@ async function getIncomingInvitations(req, res, next) {
   try {
     const invites = await PartnerInvite.find({ email: req.user.email, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] })
       .populate("owner", "name email")
+      .populate("workspace", "name")
       .sort({ createdAt: -1 });
     res.json(invites.filter((invite) => invite.owner).map((invite) => ({
       id: String(invite._id),
       ownerName: invite.owner.name,
       ownerEmail: invite.owner.email,
+      workspaceName: invite.workspace?.name || "Shared workspace",
       role: invite.role,
       createdAt: invite.createdAt,
       expiresAt: invite.expiresAt,
@@ -160,14 +206,34 @@ async function acceptInvite(req, res, next) {
   try {
     const invite = await PartnerInvite.findOne({ _id: req.params.inviteId, email: req.user.email, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] });
     if (!invite) return res.status(404).json({ message: "This invitation is no longer available." });
-    await User.updateOne({ _id: invite.owner, "allowedPartners.user": { $ne: req.user._id } }, { $push: { allowedPartners: { user: req.user._id, role: invite.role } } });
-    await PartnerInvite.deleteOne({ _id: invite._id });
+    const workspace = invite.workspace ? await Workspace.findOne({ _id: invite.workspace, owner: invite.owner }).select("_id") : await Workspace.findOne({ owner: invite.owner }).sort({ createdAt: 1 }).select("_id");
+    if (!workspace) return res.status(404).json({ message: "The shared workspace no longer exists." });
     const owner = await User.findById(invite.owner);
+    if (!owner) return res.status(404).json({ message: "The inviting account no longer exists." });
+    const existingAccess = owner.allowedPartners.find((entry) => String(entry.user) === String(req.user._id));
+    if (existingAccess) {
+      if (!(existingAccess.workspaceIds || []).length) {
+        const legacyWorkspace = await Workspace.findOne({ owner: owner._id }).sort({ createdAt: 1 }).select("_id");
+        if (legacyWorkspace) existingAccess.workspaceIds.push(legacyWorkspace._id);
+      }
+      if (!(existingAccess.workspaceRoles || []).length) {
+        existingAccess.workspaceRoles = (existingAccess.workspaceIds || []).map((id) => ({ workspace: id, role: existingAccess.role }));
+      }
+      if (!(existingAccess.workspaceIds || []).some((id) => String(id) === String(workspace._id))) existingAccess.workspaceIds.push(workspace._id);
+      const workspaceRole = existingAccess.workspaceRoles.find((item) => String(item.workspace) === String(workspace._id));
+      if (workspaceRole) workspaceRole.role = invite.role;
+      else existingAccess.workspaceRoles.push({ workspace: workspace._id, role: invite.role });
+      await owner.save();
+    } else {
+      owner.allowedPartners.push({ user: req.user._id, role: invite.role, workspaceIds: [workspace._id], workspaceRoles: [{ workspace: workspace._id, role: invite.role }] });
+      await owner.save();
+    }
+    await PartnerInvite.deleteOne({ _id: invite._id });
     if (owner?.notificationPreferences?.inviteUpdates) {
       try { await sendPartnerAccepted({ email: owner.email, partnerName: req.user.name }); }
       catch (error) { console.warn(`Could not send invitation update email: ${error.message}`); }
     }
-    res.json({ message: "Invitation accepted. Shared workflows are now available.", ownerId: String(invite.owner), role: invite.role });
+    res.json({ message: "Invitation accepted. The shared workspace is now available.", ownerId: String(invite.owner), workspaceId: String(workspace._id), role: invite.role });
   } catch (error) { next(error); }
 }
 
@@ -190,9 +256,23 @@ async function changePartnerRole(req, res, next) {
     if (!["member", "admin"].includes(req.body?.role)) return res.status(400).json({ message: "Choose member or admin access." });
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    if (!await canManageWorkspace(req, owner._id, req.query.workspaceId)) return res.status(403).json({ message: "Choose a workspace you can manage." });
     const partner = owner.allowedPartners.find((entry) => String(entry.user) === req.params.partnerId);
     if (!partner) return res.status(404).json({ message: "Partner not found." });
-    partner.role = req.body.role;
+    if (!(partner.workspaceRoles || []).length) {
+      let workspaceIds = (partner.workspaceIds || []).map((id) => String(id));
+      if (!workspaceIds.length) {
+        const legacyWorkspace = await Workspace.findOne({ owner: owner._id }).sort({ createdAt: 1 }).select("_id");
+        if (legacyWorkspace) {
+          partner.workspaceIds.push(legacyWorkspace._id);
+          workspaceIds = [String(legacyWorkspace._id)];
+        }
+      }
+      partner.workspaceRoles = workspaceIds.map((id) => ({ workspace: id, role: partner.role }));
+    }
+    const selectedRole = partner.workspaceRoles.find((item) => String(item.workspace) === String(req.query.workspaceId));
+    if (selectedRole) selectedRole.role = req.body.role;
+    else partner.workspaceRoles.push({ workspace: req.query.workspaceId, role: req.body.role });
     await owner.save();
     res.json({ message: "Partner access updated." });
   } catch (error) { next(error); }
@@ -202,11 +282,18 @@ async function removePartner(req, res, next) {
   try {
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
+    const workspaceId = String(req.query.workspaceId || "");
+    if (!await canManageWorkspace(req, owner._id, workspaceId)) return res.status(403).json({ message: "Choose a workspace you can manage." });
     const index = owner.allowedPartners.findIndex((entry) => String(entry.user) === req.params.partnerId);
     const partner = owner.allowedPartners[index];
     if (!partner) return res.status(404).json({ message: "Partner not found." });
-    const userId = partner.user;
-    owner.allowedPartners.splice(index, 1);
+    if (!(partner.workspaceIds || []).length) {
+      const legacyWorkspace = await Workspace.findOne({ owner: owner._id }).sort({ createdAt: 1 }).select("_id");
+      if (legacyWorkspace) partner.workspaceIds.push(legacyWorkspace._id);
+    }
+    partner.workspaceIds = (partner.workspaceIds || []).filter((id) => String(id) !== workspaceId);
+    partner.workspaceRoles = (partner.workspaceRoles || []).filter((item) => String(item.workspace) !== workspaceId);
+    if (!partner.workspaceIds.length) owner.allowedPartners.splice(index, 1);
     await owner.save();
     res.json({ message: "Partner access removed." });
   } catch (error) { next(error); }
@@ -216,7 +303,9 @@ async function cancelInvite(req, res, next) {
   try {
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
-    const result = await PartnerInvite.findOneAndDelete({ _id: req.params.inviteId, owner: owner._id, $or: [{ status: "pending" }, { status: { $exists: false } }] });
+    const workspaceId = String(req.query.workspaceId || "");
+    if (!await canManageWorkspace(req, owner._id, workspaceId)) return res.status(403).json({ message: "Choose a workspace you can manage." });
+    const result = await PartnerInvite.findOneAndDelete({ _id: req.params.inviteId, owner: owner._id, workspace: workspaceId, $or: [{ status: "pending" }, { status: { $exists: false } }] });
     if (!result) return res.status(404).json({ message: "Invitation not found." });
     res.json({ message: "Invitation cancelled." });
   } catch (error) { next(error); }

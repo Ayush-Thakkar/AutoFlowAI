@@ -24,6 +24,11 @@ const userSchema = new mongoose.Schema(
     allowedPartners: [{
       user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
       role: { type: String, enum: ["member", "admin"], default: "member" },
+      workspaceIds: [{ type: mongoose.Schema.Types.ObjectId, ref: "Workspace" }],
+      workspaceRoles: [{
+        workspace: { type: mongoose.Schema.Types.ObjectId, ref: "Workspace", required: true },
+        role: { type: String, enum: ["member", "admin"], required: true },
+      }],
     }],
   },
   { timestamps: true }

@@ -15,6 +15,30 @@ function isValidId(id) {
   return mongoose.isValidObjectId(id);
 }
 
+function hideMemberWorkflowDetails(workflow) {
+  const data = workflow.toObject ? workflow.toObject() : workflow;
+  data.actions = (data.actions || []).map((action) => ({ _id: action._id, type: action.type }));
+  data.visualGraph = {
+    nodes: (data.visualGraph?.nodes || []).map((node) => ({
+      id: node.id,
+      type: node.type,
+      position: node.position,
+      data: node.type === "actionNode"
+        ? { actionType: node.data?.actionType || "email" }
+        : { triggerMode: "manual", recurrence: "once", triggerAt: "" },
+    })),
+    edges: (data.visualGraph?.edges || []).map((edge) => ({
+      id: edge.id,
+      source: edge.source,
+      target: edge.target,
+      ...(edge.type ? { type: edge.type } : {}),
+    })),
+  };
+  data.notificationEmail = "";
+  data.webhookToken = "";
+  return data;
+}
+
 function sanitizeVisualGraph(rawGraph) {
   if (!rawGraph || typeof rawGraph !== "object") return { nodes: [], edges: [] };
   const nodes = Array.isArray(rawGraph.nodes)
@@ -253,24 +277,28 @@ async function createWorkflow(req, res, next) {
 async function getWorkflows(req, res, next) {
   try {
     const sharedOwners = await getSharedOwners(req.user._id);
-    const ownerRoles = new Map(sharedOwners.map(({ owner, role }) => [String(owner._id), role]));
+    const rolesByWorkspace = new Map(sharedOwners.flatMap(({ owner, role, workspaceIds }) => workspaceIds.map((workspaceId) => [`${owner._id}:${workspaceId}`, role])));
     const accessibleOwnerIds = [req.user._id, ...sharedOwners.map(({ owner }) => owner._id)];
-    let query = { owner: { $in: accessibleOwnerIds } };
+    let query = { owner: req.user._id };
     let workspaceRoleById = new Map();
     if (req.query.workspaceId) {
       if (!isValidId(req.query.workspaceId)) return res.status(400).json({ message: "Invalid workspace ID." });
-      const workspace = await Workspace.findOne({ _id: req.query.workspaceId, owner: { $in: accessibleOwnerIds } });
+      const sharedWorkspaceIds = sharedOwners.flatMap(({ workspaceIds }) => workspaceIds);
+      const workspace = await Workspace.findOne({ $or: [{ _id: req.query.workspaceId, owner: req.user._id }, { _id: { $in: sharedWorkspaceIds } }] });
       if (!workspace) return res.status(404).json({ message: "Workspace not found." });
       query = { owner: workspace.owner, workspace: workspace._id };
-      workspaceRoleById.set(String(workspace.owner), String(workspace.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workspace.owner)));
+      workspaceRoleById.set(String(workspace.owner), String(workspace.owner) === String(req.user._id) ? "owner" : rolesByWorkspace.get(`${workspace.owner}:${workspace._id}`));
+    }
+    if (!req.query.workspaceId) {
+      query = { $or: [{ owner: req.user._id }, ...sharedOwners.map(({ owner, workspaceIds }) => ({ owner: owner._id, workspace: { $in: workspaceIds } }))] };
     }
     const workflows = await Workflow.find(query).sort({ createdAt: -1 });
     for (const workflow of workflows) {
       workflow._doc.accessRole = workspaceRoleById.size
         ? workspaceRoleById.get(String(workflow.owner))
-        : String(workflow.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workflow.owner));
+        : String(workflow.owner) === String(req.user._id) ? "owner" : rolesByWorkspace.get(`${workflow.owner}:${workflow.workspace}`);
     }
-    res.json(workflows);
+    res.json(workflows.map((workflow) => workflow._doc.accessRole === "member" ? hideMemberWorkflowDetails(workflow) : workflow));
   } catch (error) {
     next(error);
   }
@@ -282,11 +310,12 @@ async function getWorkflow(req, res, next) {
       return res.status(400).json({ message: "Invalid workflow ID." });
     }
     const sharedOwners = await getSharedOwners(req.user._id);
-    const ownerRoles = new Map(sharedOwners.map(({ owner, role }) => [String(owner._id), role]));
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...sharedOwners.map(({ owner }) => owner._id)] } });
+    const sharedScope = sharedOwners.flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const workflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...sharedScope] });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
-    workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : ownerRoles.get(String(workflow.owner));
-    res.json(workflow);
+    const access = sharedOwners.find(({ owner, workspaceIds }) => String(owner._id) === String(workflow.owner) && workspaceIds.includes(String(workflow.workspace)));
+    workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : access?.role;
+    res.json(workflow._doc.accessRole === "member" ? hideMemberWorkflowDetails(workflow) : workflow);
   } catch (error) {
     next(error);
   }
@@ -300,8 +329,8 @@ async function updateWorkflow(req, res, next) {
 
     const input = getWorkflowInput(req.body);
     const sharedOwners = await getSharedOwners(req.user._id);
-    const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-    const existingWorkflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...adminOwnerIds] } });
+    const adminWorkspacePairs = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const existingWorkflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminWorkspacePairs] });
     if (!existingWorkflow) return res.status(404).json({ message: "Workflow not found." });
 
     const previousTriggerTime = existingWorkflow.triggerAt ? existingWorkflow.triggerAt.getTime() : null;
@@ -368,8 +397,8 @@ async function deleteWorkflow(req, res, next) {
       return res.status(400).json({ message: "Invalid workflow ID." });
     }
     const sharedOwners = await getSharedOwners(req.user._id);
-    const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-    const workflow = await Workflow.findOneAndDelete({ _id: req.params.id, owner: { $in: [req.user._id, ...adminOwnerIds] } });
+    const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const workflow = await Workflow.findOneAndDelete({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminScope] });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
     await ExecutionHistory.updateMany({ workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" }, { $set: { status: "Cancelled", error: "The workflow was deleted before the companion opened this call." } });
     res.json({ message: "Workflow deleted successfully." });
@@ -403,8 +432,8 @@ async function duplicateWorkflow(req, res, next) {
       return res.status(400).json({ message: "A valid workflow and destination workspace are required." });
     }
     const sharedOwners = await getSharedOwners(req.user._id);
-    const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-    const source = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...adminOwnerIds] } });
+    const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const source = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminScope] });
     if (!source) return res.status(404).json({ message: "Workflow not found or you do not have permission to copy it." });
     const workspace = await Workspace.findOne({ _id: req.body.workspaceId, owner: req.user._id });
     if (!workspace) return res.status(404).json({ message: "Choose one of your own workspaces for the copy." });
@@ -454,8 +483,8 @@ async function regenerateWebhookToken(req, res, next) {
   try {
     if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid workflow ID." });
     const sharedOwners = await getSharedOwners(req.user._id);
-    const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...adminOwnerIds] } });
+    const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const workflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminScope] });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
     workflow.triggerMode = "webhook";
     workflow.triggerAt = null;
@@ -473,8 +502,8 @@ async function runWorkflowNow(req, res, next) {
   try {
     if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid workflow ID." });
     const sharedOwners = await getSharedOwners(req.user._id);
-    const adminOwnerIds = sharedOwners.filter(({ role }) => role === "admin").map(({ owner }) => owner._id);
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...adminOwnerIds] } });
+    const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const workflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminScope] });
     if (!workflow) return res.status(404).json({ message: "Workflow not found or you do not have permission to run it." });
     if (!workflow.actions?.length && !workflow.notificationEmail) {
       return res.status(400).json({ message: "Add at least one action before running this workflow." });
@@ -516,6 +545,24 @@ async function testWorkflowActionController(req, res, next) {
     }
 
     if (sampleInput.length > 15000) return res.status(400).json({ message: "Test input cannot exceed 15,000 characters." });
+
+    if (workflowId) {
+      const sharedOwners = await getSharedOwners(req.user._id);
+      const workflow = await Workflow.findById(workflowId).select("owner workspace");
+      if (workflow && String(workflow.owner) !== String(req.user._id)) {
+        const access = sharedOwners.find(({ owner, workspaceIds }) => String(owner._id) === String(workflow.owner) && workspaceIds.includes(String(workflow.workspace)));
+        if (!access || !access.workspaceIds.includes(String(workflow.workspace)) || access.role !== "admin") {
+          return res.status(403).json({ message: "Members can view workflow canvases but cannot test their steps." });
+        }
+      }
+    }
+    if (workspaceId) {
+      const workspace = await Workspace.findById(workspaceId).select("owner");
+      if (workspace && String(workspace.owner) !== String(req.user._id)) {
+        const shared = (await getSharedOwners(req.user._id)).find(({ owner, workspaceIds }) => String(owner._id) === String(workspace.owner) && workspaceIds.includes(String(workspaceId)));
+        if (!shared || shared.role !== "admin") return res.status(403).json({ message: "Members can view a workflow canvas but cannot test its steps." });
+      }
+    }
 
     recentTests.push(now);
     actionTestsByUser.set(userKey, recentTests);
@@ -570,8 +617,11 @@ async function getWorkflowHistory(req, res, next) {
   try {
     if (!isValidId(req.params.id)) return res.status(400).json({ message: "Invalid workflow ID." });
     const sharedOwners = await getSharedOwners(req.user._id);
-    const workflow = await Workflow.findOne({ _id: req.params.id, owner: { $in: [req.user._id, ...sharedOwners.map(({ owner }) => owner._id)] } }).select("_id owner");
+    const sharedScope = sharedOwners.flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
+    const workflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...sharedScope] }).select("_id owner workspace");
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
+    const member = String(workflow.owner) !== String(req.user._id) && !sharedOwners.some(({ owner, role, workspaceIds }) => String(owner._id) === String(workflow.owner) && role === "admin" && workspaceIds.includes(String(workflow.workspace)));
+    if (member) return res.status(403).json({ message: "Members can view the canvas but cannot access run history." });
     const entries = await ExecutionHistory.find({ workflow: workflow._id, owner: workflow.owner }).sort({ attemptedAt: -1 }).limit(100).lean();
     res.json(entries);
   } catch (error) { next(error); }

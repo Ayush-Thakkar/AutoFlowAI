@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 
 const partnerInviteSchema = new mongoose.Schema({
   owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
+  workspace: { type: mongoose.Schema.Types.ObjectId, ref: "Workspace", required: false, index: true },
   email: { type: String, required: true, lowercase: true, trim: true },
   role: { type: String, enum: ["member", "admin"], required: true },
   status: { type: String, enum: ["pending", "rejected"], default: "pending", index: true },
