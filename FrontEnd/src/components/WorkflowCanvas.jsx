@@ -57,12 +57,13 @@ function TriggerNode({ data, selected }) {
         <div className="rf-node-titles">
           <strong>Trigger</strong>
           <small>
-            {isWebhook ? "Incoming Webhook" : isSchedule ? `${data.recurrence || "once"} schedule` : "Manual Run Now"}
+            {data.readOnly ? "Workflow trigger" : isWebhook ? "Incoming Webhook" : isSchedule ? `${data.recurrence || "once"} schedule` : "Manual Run Now"}
           </small>
         </div>
       </div>
       <div className="rf-node-preview">
-        {isWebhook
+        {data.readOnly ? "Trigger details hidden"
+          : isWebhook
           ? "POST JSON payload to webhook URL"
           : isSchedule
             ? (data.triggerAt ? data.triggerAt.replace("T", " ") : "Pick run date & time")
@@ -77,12 +78,12 @@ function ActionNode({ id, data, selected }) {
   const meta = NODE_META[data.actionType] || NODE_META.email;
   const Icon = meta.icon;
 
-  let preview = "Click to configure";
-  if (data.actionType === "email") {
+  let preview = data.readOnly ? "Step details hidden" : "Click to configure";
+  if (!data.readOnly && data.actionType === "email") {
     preview = data.recipientEmail || data.subject || "Set recipient & message";
-  } else if (data.actionType === "call") {
+  } else if (!data.readOnly && data.actionType === "call") {
     preview = data.recipientPhone || "Set international phone (+...)";
-  } else if (data.actionType === "ai") {
+  } else if (!data.readOnly && data.actionType === "ai") {
     const modeLabel = data.aiMode === "action_items"
       ? "Action items"
       : data.aiMode === "classify"
@@ -92,15 +93,15 @@ function ActionNode({ id, data, selected }) {
           : "Summarize";
     const snippet = (data.aiInput || data.aiPrompt || "").trim();
     preview = snippet ? `${modeLabel}: ${snippet.slice(0, 38)}${snippet.length > 38 ? "…" : ""}` : `${modeLabel} · Upstream or text`;
-  } else if (data.actionType === "http") {
+  } else if (!data.readOnly && data.actionType === "http") {
     preview = data.httpUrl ? `${data.httpMethod || "GET"} ${data.httpUrl}` : "Set HTTP method & URL";
-  } else if (data.actionType === "condition") {
+  } else if (!data.readOnly && data.actionType === "condition") {
     preview = data.conditionOperator === "not_empty"
       ? `If ${data.conditionSource || "last_output"} is not empty`
       : `If ${data.conditionSource || "last_output"} ${data.conditionOperator || "contains"} "${data.conditionValue || "..."}"`;
-  } else if (data.actionType === "delay") {
+  } else if (!data.readOnly && data.actionType === "delay") {
     preview = `Wait ${data.delaySeconds || 5} second${Number(data.delaySeconds || 5) === 1 ? "" : "s"}`;
-  } else if (data.actionType === "table") {
+  } else if (!data.readOnly && data.actionType === "table") {
     preview = data.tableSlug
       ? `${data.tableOperation === "append" ? "Append to" : "Read"} ${data.tableSlug}`
       : "Choose a Data Table";
@@ -157,6 +158,7 @@ function CanvasInner({
   personalVariables = [],
   personalCredentials = [],
   personalTables = [],
+  readOnly = false,
 }) {
   const wrapperRef = useRef(null);
   const previousTouchDistance = useRef(null);
@@ -164,17 +166,17 @@ function CanvasInner({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
   const deleteNodeById = useCallback((targetId) => {
-    if (targetId === "trigger") return;
+    if (readOnly || targetId === "trigger") return;
     const nextNodes = nodes.filter((node) => node.id !== targetId);
     const nextEdges = edges.filter((edge) => edge.source !== targetId && edge.target !== targetId);
     if (selectedNodeId === targetId) onSelectNode("trigger");
     onGraphChange(nextNodes, nextEdges);
-  }, [nodes, edges, selectedNodeId, onSelectNode, onGraphChange]);
+  }, [nodes, edges, selectedNodeId, onSelectNode, onGraphChange, readOnly]);
 
   const decoratedNodes = useMemo(
     () => nodes.map((node) => (
       node.type === "actionNode"
-        ? { ...node, data: { ...node.data, onDeleteNode: deleteNodeById } }
+        ? { ...node, data: { ...node.data, readOnly, onDeleteNode: readOnly ? undefined : deleteNodeById } }
         : {
           ...node,
           data: {
@@ -182,32 +184,37 @@ function CanvasInner({
             triggerAt: form.triggerAt || "",
             recurrence: form.recurrence || "once",
             timeZone: form.timeZone || "UTC",
+            readOnly,
           },
         }
     )),
-    [nodes, deleteNodeById, form.triggerMode, form.triggerAt, form.recurrence, form.timeZone]
+    [nodes, deleteNodeById, form.triggerMode, form.triggerAt, form.recurrence, form.timeZone, readOnly]
   );
 
   const onNodesChange = useCallback((changes) => {
+    if (readOnly) return;
     const filtered = changes.toArray().filter((change) => !(change.type === "remove" && change.id === "trigger"));
     const nextNodes = new NodeChangeset(filtered).applyTo(nodes);
     onGraphChange(nextNodes, edges);
-  }, [nodes, edges, onGraphChange]);
+  }, [nodes, edges, onGraphChange, readOnly]);
 
   const onEdgesChange = useCallback((changes) => {
+    if (readOnly) return;
     const nextEdges = changes.applyTo(edges);
     onGraphChange(nodes, nextEdges);
-  }, [nodes, edges, onGraphChange]);
+  }, [nodes, edges, onGraphChange, readOnly]);
 
   const onConnect = useCallback((connection) => {
+    if (readOnly) return;
     const nextEdges = addEdge(
       { ...connection, markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 } },
       edges
     );
     onGraphChange(nodes, nextEdges);
-  }, [nodes, edges, onGraphChange]);
+  }, [nodes, edges, onGraphChange, readOnly]);
 
   const appendNode = useCallback((type, positionOverride = null) => {
+    if (readOnly) return;
     const id = `step-${crypto.randomUUID().slice(0, 8)}`;
     const lastNode = nodes[nodes.length - 1];
     const position = positionOverride || {
@@ -235,7 +242,7 @@ function CanvasInner({
     }
     onGraphChange(nextNodes, nextEdges);
     onSelectNode(id);
-  }, [nodes, edges, form.name, onGraphChange, onSelectNode]);
+  }, [nodes, edges, form.name, onGraphChange, onSelectNode, readOnly]);
 
   const onDragOver = useCallback((event) => {
     event.preventDefault();
@@ -244,11 +251,12 @@ function CanvasInner({
 
   const onDrop = useCallback((event) => {
     event.preventDefault();
+    if (readOnly) return;
     const type = event.dataTransfer.getData("application/autoflow-node");
     if (!NODE_META[type]) return;
     const position = screenToFlowPosition({ x: event.clientX, y: event.clientY });
     appendNode(type, position);
-  }, [screenToFlowPosition, appendNode]);
+  }, [screenToFlowPosition, appendNode, readOnly]);
 
   const applyPinchZoom = useCallback((clientX, clientY, factor) => {
     const viewport = getViewport();
@@ -342,7 +350,7 @@ function CanvasInner({
     };
   }, [applyPinchZoom]);
 
-  const selectedNode = selectedNodeId ? (nodes.find((node) => node.id === selectedNodeId) || null) : null;
+  const selectedNode = !readOnly && selectedNodeId ? (nodes.find((node) => node.id === selectedNodeId) || null) : null;
   const hasAiNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "ai");
   const hasHttpNode = nodes.some((node) => node.type === "actionNode" && node.data?.actionType === "http");
   const isWebhookTrigger = form.triggerMode === "webhook";
@@ -386,7 +394,7 @@ function CanvasInner({
 
   return (
     <div className={`visual-builder-shell ${expanded ? "visual-builder-expanded" : ""}`}>
-      <div className="visual-palette-bar" aria-label="Workflow steps palette">
+      {readOnly ? <div className="visual-palette-bar visual-readonly-sidebar"><strong>Workflow map</strong><span>{nodes.length} steps · Configuration is private</span>{onExpand && <button type="button" className="secondary-button canvas-expand-button" onClick={onExpand}>{expanded ? "Exit expanded view" : "Expand canvas"}</button>}</div> : <div className="visual-palette-bar" aria-label="Workflow steps palette">
         <div className="visual-palette-header">
           <div><span className="visual-palette-title">BUILD YOUR WORKFLOW</span><span className="visual-palette-subhint">Drag a step onto the canvas or click to add it.</span></div>
           {onExpand && <button type="button" className="secondary-button canvas-expand-button" onClick={onExpand} title={expanded ? "Exit full screen builder" : "Expand builder"}>{expanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}{expanded ? "Exit expanded view" : "Expand canvas"}</button>}
@@ -423,7 +431,7 @@ function CanvasInner({
             </button>
           )}
         </div>
-      </div>
+      </div>}
 
       <div className={`visual-workspace ${selectedNode ? "has-inspector" : ""}`}>
         <div className="visual-canvas-wrap" ref={wrapperRef}>
@@ -436,15 +444,18 @@ function CanvasInner({
             onConnect={onConnect}
             onDrop={onDrop}
             onDragOver={onDragOver}
-            onNodeClick={(_, node) => onSelectNode(node.id)}
-            onPaneClick={() => onSelectNode(null)}
+            onNodeClick={readOnly ? undefined : (_, node) => onSelectNode(node.id)}
+            onPaneClick={readOnly ? undefined : () => onSelectNode(null)}
+            nodesDraggable={!readOnly}
+            nodesConnectable={!readOnly}
+            elementsSelectable={!readOnly}
             zoomOnScroll={false}
             zoomOnPinch
             panOnScroll
             panOnDrag
             fitView
             fitViewOptions={{ padding: 0.25 }}
-            deleteKeyCode={["Backspace", "Delete"]}
+            deleteKeyCode={readOnly ? null : ["Backspace", "Delete"]}
           >
             <Background gap={18} size={1} />
             <Controls showInteractive={false} />

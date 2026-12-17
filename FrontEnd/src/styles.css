@@ -516,3 +516,14 @@
 :root[data-theme="coffee"] .appearance-choice.selected{background:var(--theme-accent-soft);border-color:var(--theme-accent);color:var(--theme-highlight)}
 :root[data-theme="coffee"] .appearance-choice.selected strong{color:var(--theme-text)}
 :root[data-theme="coffee"] .theme-swatches i{border-color:var(--theme-border)}
+
+/* Workspace access and view-only canvas polish */
+.workspace-manage-row{align-items:center}
+.workspace-save-button,.workspace-delete-button{align-self:center;justify-self:stretch;height:34px}
+.workspace-menu-label.workspace-shared-label{margin-top:10px;padding-top:10px;border-top:1px solid #ececf1}
+.template-owner-disabled:disabled{cursor:not-allowed}
+.visual-readonly-sidebar{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:18px}
+.visual-readonly-sidebar strong{font-size:13px}
+.visual-readonly-sidebar span{font-size:11px;color:#858692;line-height:1.5}
+.visual-readonly-sidebar .canvas-expand-button{margin-top:auto}
+@media(max-width:760px){.workspace-save-button,.workspace-delete-button{justify-self:stretch}}

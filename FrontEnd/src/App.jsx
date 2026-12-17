@@ -148,12 +148,15 @@ function App() {
   const [pendingInvites, setPendingInvites] = useState([]);
   const [accessAccounts, setAccessAccounts] = useState([]);
   const [accessOwnerId, setAccessOwnerId] = useState("");
+  const [accessWorkspaceId, setAccessWorkspaceId] = useState("");
+  const [accessWorkspaces, setAccessWorkspaces] = useState([]);
   const [partnerForm, setPartnerForm] = useState({ email: "", role: "member" });
   const [partnerLoading, setPartnerLoading] = useState(false);
   const [incomingInvitations, setIncomingInvitations] = useState([]);
   const [blockedInvitations, setBlockedInvitations] = useState([]);
   const [invitationLoading, setInvitationLoading] = useState(false);
   const [editing, setEditing] = useState(null);
+  const [readOnlyWorkflow, setReadOnlyWorkflow] = useState(false);
   const [form, setForm] = useState(emptyForm);
   const [builderMode, setBuilderMode] = useState("visual");
   const [canvasNodes, setCanvasNodes] = useState([]);
@@ -649,6 +652,7 @@ function App() {
       setIncomingInvitations([]);
       setForm(emptyForm);
       setEditing(null);
+      setReadOnlyWorkflow(false);
       setActivePage("workflows");
       setAuthMode("login");
       setPublicView("landing");
@@ -668,7 +672,8 @@ function App() {
       setSettingsSection("Profile");
       setProfileForm({ name: user?.name || "" });
       setAccessOwnerId(user?.id || "");
-      loadPartners(user?.id || "");
+      setAccessWorkspaceId("");
+      loadPartners(user?.id || "", "");
       loadIncomingInvitations();
     }
   }
@@ -678,12 +683,15 @@ function App() {
     setSettingsSection("Notifications");
   }
 
-  async function loadPartners(ownerId = accessOwnerId || user?.id) {
+  async function loadPartners(ownerId = accessOwnerId || user?.id, workspaceId = accessWorkspaceId) {
     try {
-      const { data } = await api.get("/auth/partners", { params: ownerId ? { ownerId } : {} });
+      const params = { ...(ownerId ? { ownerId } : {}), ...(workspaceId ? { workspaceId } : {}) };
+      const { data } = await api.get("/auth/partners", { params });
       setPartners(data.partners || []);
       setPendingInvites(data.pending || []);
       setAccessAccounts(data.accessAccounts || []);
+      setAccessWorkspaces(data.workspaces || []);
+      if (data.workspaceId && data.workspaceId !== accessWorkspaceId) setAccessWorkspaceId(data.workspaceId);
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
@@ -711,7 +719,7 @@ function App() {
       const { data } = await api.post(`/auth/invitations/${invitation.id}/${response}`);
       setSettingsMessage(data.message);
       await loadIncomingInvitations();
-      if (response === "accept") await loadWorkspaces(data.ownerId);
+      if (response === "accept") await loadWorkspaces(data.workspaceId);
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
@@ -751,7 +759,7 @@ function App() {
     setPartnerLoading(true);
     setSettingsError("");
     try {
-      const { data } = await api.post("/auth/partners/invites", { ...partnerForm, ownerId: accessOwnerId });
+      const { data } = await api.post("/auth/partners/invites", { ...partnerForm, ownerId: accessOwnerId, workspaceId: accessWorkspaceId });
       setSettingsMessage(data.message);
       setPartnerForm({ email: "", role: "member" });
       await loadPartners();
@@ -760,17 +768,17 @@ function App() {
   }
 
   async function updatePartner(partner, role) {
-    try { await api.patch(`/auth/partners/${partner.id}`, { role }, { params: { ownerId: accessOwnerId } }); await loadPartners(); setSettingsMessage("Partner access updated."); }
+    try { await api.patch(`/auth/partners/${partner.id}`, { role }, { params: { ownerId: accessOwnerId, workspaceId: accessWorkspaceId } }); await loadPartners(); setSettingsMessage("Partner access updated."); }
     catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
   async function removePartner(partner) {
-    try { await api.delete(`/auth/partners/${partner.id}`, { params: { ownerId: accessOwnerId } }); await loadPartners(); setSettingsMessage("Partner access removed."); }
+    try { await api.delete(`/auth/partners/${partner.id}`, { params: { ownerId: accessOwnerId, workspaceId: accessWorkspaceId } }); await loadPartners(); setSettingsMessage("Partner access removed from this workspace."); }
     catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
   async function cancelInvite(invite) {
-    try { await api.delete(`/auth/partners/invites/${invite._id}`, { params: { ownerId: accessOwnerId } }); await loadPartners(); setSettingsMessage("Invitation cancelled."); }
+    try { await api.delete(`/auth/partners/invites/${invite._id}`, { params: { ownerId: accessOwnerId, workspaceId: accessWorkspaceId } }); await loadPartners(); setSettingsMessage("Invitation cancelled."); }
     catch (requestError) { setSettingsError(friendlyError(requestError)); }
   }
 
@@ -811,6 +819,7 @@ function App() {
       return;
     }
     setEditing(null);
+    setReadOnlyWorkflow(false);
     setForm(emptyForm);
     const initialGraph = buildGraphFromForm(emptyForm);
     setCanvasNodes(initialGraph.nodes);
@@ -825,6 +834,7 @@ function App() {
   }
 
   function openEdit(workflow, destinationPage = "create", initialTab = "editor") {
+    setReadOnlyWorkflow(false);
     setError("");
     setEditing(workflow);
     const existingActions = workflow.actions?.length
@@ -868,6 +878,30 @@ function App() {
     }
   }
 
+  function openWorkflowCanvas(workflow) {
+    const nextForm = {
+      name: workflow.name,
+      description: workflow.description || "",
+      category: workflow.category || "General",
+      tagsText: (workflow.tags || []).join(", "),
+      status: workflow.status || "Paused",
+      triggerMode: "manual",
+      triggerAt: "",
+      recurrence: "once",
+      timeZone: "UTC",
+      actions: (workflow.actions || []).map((action) => ({ ...defaultActionData(action.type, workflow.name), type: action.type })),
+      visualGraph: workflow.visualGraph || { nodes: [], edges: [] },
+    };
+    const graph = nextForm.visualGraph.nodes?.length ? nextForm.visualGraph : buildGraphFromForm(nextForm);
+    setEditing(workflow);
+    setForm(nextForm);
+    setCanvasNodes(graph.nodes);
+    setCanvasEdges(graph.edges);
+    setSelectedNodeId(null);
+    setReadOnlyWorkflow(true);
+    setActivePage("canvas");
+  }
+
   function applyTemplate(template) {
     if (!activeWorkspace?.isOwner) {
       setError("Switch to one of your own workspaces to use a template.");
@@ -875,6 +909,7 @@ function App() {
     }
     const nextForm = template.build(browserTimeZone);
     setEditing(null);
+    setReadOnlyWorkflow(false);
     setForm(nextForm);
     const rebuilt = buildGraphFromForm(nextForm);
     setCanvasNodes(rebuilt.nodes);
@@ -1243,9 +1278,9 @@ function App() {
     return (
       <main className="canvas-fullscreen-page">
         <header className="canvas-fullscreen-header">
-          <button type="button" className="secondary-button" onClick={() => setActivePage("create")}>← Back to workflow details</button>
-          <div className="canvas-fullscreen-title"><span className="eyebrow"><span className="eyebrow-dot" />VISUAL WORKFLOW BUILDER</span><h1>{editing ? "Edit workflow" : "Create workflow"}</h1></div>
-          <div className="canvas-fullscreen-actions"><input aria-label="Workflow name" maxLength={100} value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="Workflow name" /><button type="button" className="primary-button" onClick={() => saveWorkflow()} disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create workflow"}</button></div>
+          <button type="button" className="secondary-button" onClick={() => setActivePage(readOnlyWorkflow ? "workflows" : "create")}>{readOnlyWorkflow ? "← Back to workflows" : "← Back to workflow details"}</button>
+          <div className="canvas-fullscreen-title"><span className="eyebrow"><span className="eyebrow-dot" />{readOnlyWorkflow ? "SHARED WORKFLOW" : "VISUAL WORKFLOW BUILDER"}</span><h1>{editing ? (readOnlyWorkflow ? "View workflow" : "Edit workflow") : "Create workflow"}</h1></div>
+          {!readOnlyWorkflow && <div className="canvas-fullscreen-actions"><input aria-label="Workflow name" maxLength={100} value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} placeholder="Workflow name" /><button type="button" className="primary-button" onClick={() => saveWorkflow()} disabled={saving}>{saving ? "Saving…" : editing ? "Save changes" : "Create workflow"}</button></div>}
         </header>
         {error && <div className="alert canvas-fullscreen-alert" role="alert"><span>{error}</span><button type="button" onClick={() => setError("")} aria-label="Dismiss">×</button></div>}
         <WorkflowCanvas
@@ -1259,11 +1294,12 @@ function App() {
           onFormMetaChange={(changes) => setForm((current) => ({ ...current, ...changes }))}
           webhookUrl={editing?.webhookToken ? `${apiBaseUrl}/webhooks/${editing._id}/${editing.webhookToken}` : ""}
           onRegenerateWebhook={editing ? regenerateWebhook : null}
-          onExpand={() => setActivePage("create")}
+          onExpand={() => setActivePage(readOnlyWorkflow ? "workflows" : "create")}
           onTestNode={openNodeTest}
           personalVariables={variables}
           personalCredentials={credentialsData.credentials || []}
           personalTables={tables}
+          readOnly={readOnlyWorkflow}
         />
         {nodeTestDialog && <NodeTestDialog state={nodeTestDialog} onChange={(changes) => setNodeTestDialog((current) => ({ ...current, ...changes }))} onClose={() => setNodeTestDialog(null)} onRun={executeNodeTest} />}
       </main>
@@ -1283,7 +1319,8 @@ function App() {
             </button>
             {workspaceMenuOpen && <div className="workspace-menu" role="menu" aria-label="Choose workspace">
               <div className="workspace-menu-label">YOUR WORKSPACES</div>
-              {workspaces.map((workspace) => <button key={workspace.id} className={`workspace-menu-item ${workspace.id === activeWorkspace?.id ? "selected" : ""}`} role="menuitem" onClick={() => selectWorkspace(workspace)}><span><strong>{workspace.name}</strong><small>{workspace.isOwner ? "Personal workspace" : `${workspace.ownerName} · ${workspace.accessRole}`}</small></span>{workspace.id === activeWorkspace?.id && <span className="workspace-selected-mark">✓</span>}</button>)}
+              {workspaces.filter((workspace) => workspace.isOwner).map((workspace) => <button key={workspace.id} className={`workspace-menu-item ${workspace.id === activeWorkspace?.id ? "selected" : ""}`} role="menuitem" onClick={() => selectWorkspace(workspace)}><span><strong>{workspace.name}</strong><small>Personal workspace</small></span>{workspace.id === activeWorkspace?.id && <span className="workspace-selected-mark">✓</span>}</button>)}
+              {workspaces.some((workspace) => !workspace.isOwner) && <><div className="workspace-menu-label workspace-shared-label">SHARED WITH YOU</div>{workspaces.filter((workspace) => !workspace.isOwner).map((workspace) => <button key={workspace.id} className={`workspace-menu-item ${workspace.id === activeWorkspace?.id ? "selected" : ""}`} role="menuitem" onClick={() => selectWorkspace(workspace)}><span><strong>{workspace.name}</strong><small>{workspace.ownerName} · {workspace.accessRole}</small></span>{workspace.id === activeWorkspace?.id && <span className="workspace-selected-mark">✓</span>}</button>)}</>}
               <div className="workspace-menu-limit">{ownedWorkspaceCount} of {maxWorkspaces} workspaces used</div>
               <button className="workspace-create-link" disabled={ownedWorkspaceCount >= maxWorkspaces} onClick={() => { setWorkspaceName(""); setWorkspaceError(""); setWorkspaceMenuOpen(false); setWorkspaceDialogOpen(true); }}><Plus size={15} />{ownedWorkspaceCount >= maxWorkspaces ? "Workspace limit reached" : "Create workspace"}</button>
               <button className="workspace-create-link" onClick={openWorkspaceManager}><Settings size={14} />Manage workspaces</button>
@@ -1294,7 +1331,7 @@ function App() {
             <button className={`nav-item ${activePage === "workflows" ? "active" : ""}`} onClick={() => setActivePage("workflows")}><WorkflowIcon size={17} /> Workflows <span className="nav-count">{workflows.length}</span></button>
             <button className={`nav-item ${activePage === "templates" ? "active" : ""}`} onClick={() => setActivePage("templates")}><Layers size={17} /> Templates <span className="nav-count">{WORKFLOW_TEMPLATES.length}</span></button>
             <button className={`nav-item ${activePage === "assistant" ? "active" : ""}`} onClick={() => setActivePage("assistant")}><Bot size={17} /> Workflow Assistant</button>
-            <button className={`nav-item ${activePage === "personal" ? "active" : ""}`} onClick={() => openPersonalSection(personalTab)}><User size={17} /> Personal {autofixCandidates.length > 0 && <span className="nav-count nav-count-warn">{autofixCandidates.length}</span>}</button>
+            {(activeWorkspace?.isOwner || activeWorkspace?.accessRole === "admin") && <button className={`nav-item ${activePage === "personal" ? "active" : ""}`} onClick={() => openPersonalSection(personalTab)}><User size={17} /> Personal {autofixCandidates.length > 0 && <span className="nav-count nav-count-warn">{autofixCandidates.length}</span>}</button>}
           </nav>
         </div>
         <div className={`sidebar-bottom ${profileMenuOpen ? "sidebar-menu-open" : ""}`}>
@@ -1391,7 +1428,7 @@ function App() {
                       </div>
                       <div><span className={`status-pill ${workflow.status === "Active" ? "status-active" : "status-paused"}`}><i />{workflow.status}</span></div>
                       <div className="updated-cell">{formatDate(workflow.updatedAt)}</div>
-                      <div className="row-actions">{workflow.accessRole !== "member" && (workflow.actions?.length > 0 || workflow.notificationEmail) && <button onClick={() => runWorkflowNow(workflow)} disabled={runningWorkflowId === workflow._id} className="row-action run-now-action"><Play size={11} />{runningWorkflowId === workflow._id ? "Running…" : "Run now"}</button>}{workflow.accessRole !== "member" && <button onClick={() => openEdit(workflow)} className="row-action">Edit</button>}{workflow.accessRole !== "member" && <button onClick={() => { setError(""); setWorkflowPendingDelete(workflow); }} className="row-action delete-action">Delete</button>}<details className="row-more"><summary className="row-action more-actions-button" aria-label="More workflow actions" title="More actions"><MoreHorizontal size={16} /></summary><div className="row-more-menu"><button onClick={(event) => { event.currentTarget.closest("details").open = false; openWorkflowHistory(workflow); }}>Run history</button>{workflow.accessRole !== "member" && <button onClick={(event) => { event.currentTarget.closest("details").open = false; duplicateWorkflow(workflow); }}>Duplicate</button>}{workflow.accessRole === "owner" && ownedWorkspaceCount > 1 && <button onClick={(event) => { event.currentTarget.closest("details").open = false; openMoveWorkflow(workflow); }}>Move to workspace</button>}</div></details></div>
+                      <div className="row-actions">{workflow.accessRole === "member" && <button onClick={() => openWorkflowCanvas(workflow)} className="row-action">View canvas</button>}{workflow.accessRole !== "member" && (workflow.actions?.length > 0 || workflow.notificationEmail) && <button onClick={() => runWorkflowNow(workflow)} disabled={runningWorkflowId === workflow._id} className="row-action run-now-action"><Play size={11} />{runningWorkflowId === workflow._id ? "Running…" : "Run now"}</button>}{workflow.accessRole !== "member" && <button onClick={() => openEdit(workflow)} className="row-action">Edit</button>}{workflow.accessRole !== "member" && <button onClick={() => { setError(""); setWorkflowPendingDelete(workflow); }} className="row-action delete-action">Delete</button>}{workflow.accessRole !== "member" && <details className="row-more"><summary className="row-action more-actions-button" aria-label="More workflow actions" title="More actions"><MoreHorizontal size={16} /></summary><div className="row-more-menu"><button onClick={(event) => { event.currentTarget.closest("details").open = false; openWorkflowHistory(workflow); }}>Run history</button><button onClick={(event) => { event.currentTarget.closest("details").open = false; duplicateWorkflow(workflow); }}>Duplicate</button>{workflow.accessRole === "owner" && ownedWorkspaceCount > 1 && <button onClick={(event) => { event.currentTarget.closest("details").open = false; openMoveWorkflow(workflow); }}>Move to workspace</button>}</div></details>}</div>
                     </article>
                   ))}
                 </div>
@@ -1439,7 +1476,7 @@ function App() {
                     <div className="template-card-actions">
                       <button
                         type="button"
-                        className="primary-button"
+                        className={`primary-button ${activeWorkspace?.isOwner ? "" : "template-owner-disabled"}`}
                         disabled={!activeWorkspace?.isOwner}
                         onClick={() => applyTemplate(template)}
                       >
@@ -1726,7 +1763,7 @@ function App() {
 
       {workspaceDialogOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceSaving) setWorkspaceDialogOpen(false); }}><section className="modal workspace-create-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-create-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-create-title">Create a workspace</h2><p className="modal-description">Workspaces keep different groups of workflows separate.</p></div><button className="icon-button" onClick={() => setWorkspaceDialogOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<form onSubmit={createWorkspace}><label className="form-label">Workspace name<input autoFocus required maxLength={60} value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="For example, Personal" /></label><p className="workspace-limit-note">You can create up to {maxWorkspaces} workspaces on your account. {ownedWorkspaceCount} currently in use.</p><div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setWorkspaceDialogOpen(false)}>Cancel</button><button className="primary-button" disabled={workspaceSaving || ownedWorkspaceCount >= maxWorkspaces}>{workspaceSaving ? "Creating…" : "Create workspace"}</button></div></form></section></div>}
 
-      {workspaceManagerOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceActionSaving) setWorkspaceManagerOpen(false); }}><section className="modal workspace-manager-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-manager-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-manager-title">Manage workspaces</h2><p className="modal-description">Rename a workspace or remove one you no longer need.</p></div><button className="icon-button" onClick={() => setWorkspaceManagerOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceMessage && <div className="workspace-success" role="status">{workspaceMessage}</div>}{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<div className="workspace-manage-list">{workspaces.filter((workspace) => workspace.isOwner).map((workspace) => <div className="workspace-manage-row" key={workspace.id}><div className="workspace-manage-input"><label className="form-label">Workspace name<input maxLength={60} value={workspaceNames[workspace.id] ?? workspace.name} onChange={(event) => setWorkspaceNames((names) => ({ ...names, [workspace.id]: event.target.value }))} /></label><small>{workspace.workflowCount} workflow{workspace.workflowCount === 1 ? "" : "s"}{workspace.id === activeWorkspace?.id ? " · Current workspace" : ""}</small><div className="workspace-bulk-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Paused")}>Pause all</button><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Active")}>Resume all</button></div></div><button className="secondary-button" disabled={workspaceActionSaving || !(workspaceNames[workspace.id] || "").trim() || (workspaceNames[workspace.id] || "").trim() === workspace.name} onClick={() => renameWorkspace(workspace)}>Save name</button><button className="row-action delete-action" disabled={workspaceActionSaving || ownedWorkspaceCount <= 1} onClick={() => requestWorkspaceDelete(workspace)}>Delete</button></div>)}</div><p className="workspace-limit-note">You can have up to {maxWorkspaces} workspaces. Deleting a workspace moves its workflows into another workspace first.</p><div className="modal-actions"><button className="secondary-button" onClick={() => setWorkspaceManagerOpen(false)}>Close</button><button className="primary-button" onClick={() => { setWorkspaceManagerOpen(false); setWorkspaceName(""); setWorkspaceError(""); setWorkspaceDialogOpen(true); }} disabled={ownedWorkspaceCount >= maxWorkspaces}><Plus size={15} />Create workspace</button></div></section></div>}
+      {workspaceManagerOpen && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workspaceActionSaving) setWorkspaceManagerOpen(false); }}><section className="modal workspace-manager-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-manager-title"><div className="modal-heading"><div><span className="modal-kicker">WORKSPACE</span><h2 id="workspace-manager-title">Manage workspaces</h2><p className="modal-description">Rename a workspace or remove one you no longer need.</p></div><button className="icon-button" onClick={() => setWorkspaceManagerOpen(false)} aria-label="Close"><X size={18} /></button></div>{workspaceMessage && <div className="workspace-success" role="status">{workspaceMessage}</div>}{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}<div className="workspace-manage-list">{workspaces.filter((workspace) => workspace.isOwner).map((workspace) => <div className="workspace-manage-row" key={workspace.id}><div className="workspace-manage-input"><label className="form-label">Workspace name<input maxLength={60} value={workspaceNames[workspace.id] ?? workspace.name} onChange={(event) => setWorkspaceNames((names) => ({ ...names, [workspace.id]: event.target.value }))} /></label><small>{workspace.workflowCount} workflow{workspace.workflowCount === 1 ? "" : "s"}{workspace.id === activeWorkspace?.id ? " · Current workspace" : ""}</small><div className="workspace-bulk-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Paused")}>Pause all</button><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => setWorkspaceWorkflowStatus(workspace, "Active")}>Resume all</button></div></div><button className="secondary-button workspace-save-button" disabled={workspaceActionSaving || !(workspaceNames[workspace.id] || "").trim() || (workspaceNames[workspace.id] || "").trim() === workspace.name} onClick={() => renameWorkspace(workspace)}>Save name</button><button className="row-action delete-action workspace-delete-button" disabled={workspaceActionSaving || ownedWorkspaceCount <= 1} onClick={() => requestWorkspaceDelete(workspace)}>Delete</button></div>)}</div><p className="workspace-limit-note">You can have up to {maxWorkspaces} workspaces. Deleting a workspace moves its workflows into another workspace first.</p><div className="modal-actions"><button className="secondary-button" onClick={() => setWorkspaceManagerOpen(false)}>Close</button></div></section></div>}
 
       {runResult && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setRunResult(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="run-result-title"><div className="modal-heading"><div><span className="modal-kicker">MANUAL RUN</span><h2 id="run-result-title">{runResult.workflowName}</h2><p className="modal-description">{runResult.message}</p></div><button className="icon-button" onClick={() => setRunResult(null)} aria-label="Close run result"><X size={18} /></button></div><div className="history-list">{runResult.results.map((item, index) => <article className="history-entry" key={`${item.actionId || item.type}-${index}`}><span className={`history-status history-status-${item.status.toLowerCase()}`}>{item.status === "Ready" ? "Call ready" : item.status}</span><div className="history-entry-copy"><strong>{actionLabel(item.type)} · {item.recipient || "Step"}{Number.isFinite(item.durationMs) ? ` · ${item.durationMs}ms` : ""}</strong>{item.error && <p>{item.error}</p>}{item.output && <pre className="ai-output-preview">{item.output}</pre>}</div></article>)}</div>{runResult.summaryOutput && <div className="run-output-actions"><button type="button" className="secondary-button" onClick={() => { navigator.clipboard?.writeText(runResult.summaryOutput); setCopiedOutput(true); }}><Copy size={14} />{copiedOutput ? "Copied output" : "Copy output"}</button></div>}<div className="modal-actions"><button className="primary-button" onClick={() => setRunResult(null)}>Done</button></div></section></div>}
 
@@ -1748,13 +1785,13 @@ function App() {
               {settingsSection === "Profile" && <section><h3>Profile</h3><p className="settings-copy">Update the name shown to collaborators. Your email is used to sign in.</p><form onSubmit={saveProfile}><label className="form-label">Full name<input required maxLength={80} value={profileForm.name} onChange={(event) => setProfileForm({ name: event.target.value })} /></label><label className="form-label">Email address<input value={user.email} readOnly /></label><button className="primary-button" type="submit">Save profile</button></form></section>}
               {settingsSection === "Appearance" && <section className="appearance-settings"><h3>Appearance</h3><p className="settings-copy">Choose the theme used across AutoFlowAI.</p><div className="appearance-options" role="group" aria-label="Color theme">{THEME_OPTIONS.map((option) => <button key={option.id} type="button" className={`appearance-choice ${theme === option.id ? "selected" : ""}`} aria-pressed={theme === option.id} onClick={() => setTheme(option.id)}><span className="theme-swatches" aria-hidden="true">{option.colors.map((color) => <i key={color} style={{ backgroundColor: color }} />)}</span><span className="appearance-choice-copy"><strong>{option.name}</strong><small>{option.note}</small></span></button>)}</div></section>}
               {settingsSection === "Security and Data" && <section><h3>Security and Data</h3><p className="settings-copy">Change your password or download a copy of your account and workflows.</p><form onSubmit={changePassword}><label className="form-label">Current password<input type="password" autoComplete="current-password" required value={passwordForm.currentPassword} onChange={(event) => setPasswordForm({ ...passwordForm, currentPassword: event.target.value })} /></label><label className="form-label">New password<input type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={passwordForm.newPassword} onChange={(event) => setPasswordForm({ ...passwordForm, newPassword: event.target.value })} /></label><label className="form-label">Confirm new password<input type="password" minLength={8} maxLength={128} autoComplete="new-password" required value={passwordForm.confirmPassword} onChange={(event) => setPasswordForm({ ...passwordForm, confirmPassword: event.target.value })} /></label><button className="primary-button" type="submit">Change password</button></form><div className="settings-data-export"><div><strong>Export your data</strong><p>Download your account details and workflows as a JSON file.</p></div><button className="secondary-button" onClick={exportData}>Download data</button></div></section>}
-              {settingsSection === "Users" && <section><h3>Users (Allowed partners)</h3><p className="settings-copy">Invite people by email. Members can view workflows; admins can edit workflows and manage access.</p>{accessAccounts.length > 1 && <label className="form-label">Manage access for<select value={accessOwnerId} onChange={(event) => { setAccessOwnerId(event.target.value); loadPartners(event.target.value); }} >{accessAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>}<form className="partner-invite-form" onSubmit={invitePartner}><label className="form-label">Email address<input type="email" required maxLength={254} value={partnerForm.email} onChange={(event) => setPartnerForm({ ...partnerForm, email: event.target.value })} placeholder="person@example.com" /></label><label className="form-label">Role<select value={partnerForm.role} onChange={(event) => setPartnerForm({ ...partnerForm, role: event.target.value })}><option value="member">Member — view workflows</option><option value="admin">Admin — edit and manage access</option></select></label><button className="primary-button" disabled={partnerLoading}>{partnerLoading ? "Sending…" : "Send invitation"}</button></form><div className="partner-list"><h4>People with access</h4>{partners.length === 0 && <p className="settings-empty">No partners yet.</p>}{partners.map((partner) => <div className="partner-row" key={partner.id}><div><strong>{partner.name}</strong><small>{partner.email}</small></div><select aria-label={`Role for ${partner.name}`} value={partner.role} onChange={(event) => updatePartner(partner, event.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><button className="row-action delete-action" onClick={() => removePartner(partner)}>Remove</button></div>)}</div>{pendingInvites.length > 0 && <div className="partner-list"><h4>Pending invitations</h4>{pendingInvites.map((invite) => <div className="partner-row" key={invite._id}><div><strong>{invite.email}</strong><small>{invite.role} · expires {formatDate(invite.expiresAt)}</small></div><button className="row-action delete-action" onClick={() => cancelInvite(invite)}>Cancel</button></div>)}</div>}<p className="settings-footnote">Invitation email requires SMTP to be configured in the backend.</p></section>}
+              {settingsSection === "Users" && <section><h3>Users (Allowed partners)</h3><p className="settings-copy">Access is granted to one workspace at a time. Members can view its canvas; admins can edit and manage access.</p>{accessAccounts.length > 1 && <label className="form-label">Manage access for<select value={accessOwnerId} onChange={(event) => { setAccessOwnerId(event.target.value); setAccessWorkspaceId(""); loadPartners(event.target.value, ""); }} >{accessAccounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</select></label>}<label className="form-label">Workspace<select value={accessWorkspaceId || accessWorkspaces[0]?.id || ""} onChange={(event) => { setAccessWorkspaceId(event.target.value); loadPartners(accessOwnerId, event.target.value); }} disabled={!accessWorkspaces.length}>{accessWorkspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label><form className="partner-invite-form" onSubmit={invitePartner}><label className="form-label">Email address<input type="email" required maxLength={254} value={partnerForm.email} onChange={(event) => setPartnerForm({ ...partnerForm, email: event.target.value })} placeholder="person@example.com" /></label><label className="form-label">Role<select value={partnerForm.role} onChange={(event) => setPartnerForm({ ...partnerForm, role: event.target.value })}><option value="member">Member — view workflow canvas</option><option value="admin">Admin — edit and manage access</option></select></label><button className="primary-button" disabled={partnerLoading || !accessWorkspaceId}>{partnerLoading ? "Sending…" : "Send invitation"}</button></form><div className="partner-list"><h4>People with access</h4>{partners.length === 0 && <p className="settings-empty">No partners yet.</p>}{partners.map((partner) => <div className="partner-row" key={partner.id}><div><strong>{partner.name}</strong><small>{partner.email}</small></div><select aria-label={`Role for ${partner.name}`} value={partner.role} onChange={(event) => updatePartner(partner, event.target.value)}><option value="member">Member</option><option value="admin">Admin</option></select><button className="row-action delete-action" onClick={() => removePartner(partner)}>Remove</button></div>)}</div>{pendingInvites.length > 0 && <div className="partner-list"><h4>Pending invitations</h4>{pendingInvites.map((invite) => <div className="partner-row" key={invite._id}><div><strong>{invite.email}</strong><small>{invite.role} · expires {formatDate(invite.expiresAt)}</small></div><button className="row-action delete-action" onClick={() => cancelInvite(invite)}>Cancel</button></div>)}</div>}<p className="settings-footnote">Invitation email requires SMTP to be configured in the backend.</p></section>}
               {settingsSection === "Notifications" && <section>
                 <h3>Notifications</h3>
                 <p className="settings-copy">Review collaboration invitations sent to your account.</p>
                 <div className="invitation-inbox">
                   <div className="invitation-inbox-heading"><h4>Invitations</h4><button className="inbox-refresh" onClick={loadIncomingInvitations}>Refresh</button></div>
-                  {invitationLoading ? <p className="settings-empty">Checking for invitations…</p> : incomingInvitations.length === 0 ? <p className="settings-empty">You have no pending invitations.</p> : incomingInvitations.map((invitation) => <article className="inbox-invitation" key={invitation.id}><div className="inbox-invitation-copy"><strong>{invitation.ownerName} invited you</strong><span>{invitation.ownerEmail}</span><p>Role: <b>{invitation.role}</b> · Expires {formatDate(invitation.expiresAt)}</p><small>{invitation.role === "member" ? "You can view their workflows." : "You can edit workflows and manage partner access."}</small></div><div className="inbox-invitation-actions"><button className="secondary-button invitation-reject" onClick={() => respondToInvitation(invitation, "reject")}>Reject</button><button className="primary-button" onClick={() => respondToInvitation(invitation, "accept")}>Accept</button></div></article>)}
+                  {invitationLoading ? <p className="settings-empty">Checking for invitations…</p> : incomingInvitations.length === 0 ? <p className="settings-empty">You have no pending invitations.</p> : incomingInvitations.map((invitation) => <article className="inbox-invitation" key={invitation.id}><div className="inbox-invitation-copy"><strong>{invitation.ownerName} invited you</strong><span>{invitation.ownerEmail}</span><p>Workspace: <b>{invitation.workspaceName}</b> · Role: <b>{invitation.role}</b> · Expires {formatDate(invitation.expiresAt)}</p><small>{invitation.role === "member" ? "You can view the workflow canvas in this workspace." : "You can edit workflows and manage access in this workspace."}</small></div><div className="inbox-invitation-actions"><button className="secondary-button invitation-reject" onClick={() => respondToInvitation(invitation, "reject")}>Reject</button><button className="primary-button" onClick={() => respondToInvitation(invitation, "accept")}>Accept</button></div></article>)}
                 </div>
                 <div className="blocked-invitations">
                   <div><h4>Rejected invitations</h4><p>Unblock a sender to let them invite you again before the seven-day cooldown ends.</p></div>
