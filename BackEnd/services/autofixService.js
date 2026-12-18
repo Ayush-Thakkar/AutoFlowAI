@@ -29,14 +29,22 @@ async function listSuspectedWorkflows(userId) {
   const sharedOwners = await getSharedOwners(userId);
   const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
   const editableScope = { $or: [{ owner: userId }, ...adminScope] };
-  const accessibleWorkflows = await Workflow.find(editableScope).select("_id").lean();
-  const recentFailures = await ExecutionHistory.find({
-    workflow: { $in: accessibleWorkflows.map((workflow) => workflow._id) },
-    status: "Failed",
-  })
-    .sort({ attemptedAt: -1 })
-    .limit(100)
+  const accessibleWorkflows = await Workflow.find(editableScope)
+    .sort({ updatedAt: -1 })
     .lean();
+  const suspectedWorkflows = accessibleWorkflows.filter((workflow) =>
+    (workflow.actions || []).some((action) => action.executionStatus === "Failed")
+  );
+  const suspectedIds = suspectedWorkflows.map((workflow) => workflow._id);
+  const recentFailures = suspectedIds.length
+    ? await ExecutionHistory.find({
+      workflow: { $in: suspectedIds },
+      status: "Failed",
+    })
+      .sort({ attemptedAt: -1 })
+      .limit(200)
+      .lean()
+    : [];
 
   const failuresByWorkflow = new Map();
   for (const entry of recentFailures) {
@@ -54,21 +62,7 @@ async function listSuspectedWorkflows(userId) {
     }
   }
 
-  const workflowsWithFailedStatus = await Workflow.find({
-    $and: [
-      editableScope,
-      {
-        $or: [
-          { _id: { $in: [...failuresByWorkflow.keys()] } },
-          { "actions.executionStatus": "Failed" },
-        ],
-      },
-    ],
-  })
-    .sort({ updatedAt: -1 })
-    .lean();
-
-  return workflowsWithFailedStatus.map((workflow) => {
+  return suspectedWorkflows.map((workflow) => {
     const failedSteps = (workflow.actions || [])
       .filter((action) => action.executionStatus === "Failed")
       .map((action) => ({
@@ -96,6 +90,7 @@ function sanitizeActionsForAi(actions) {
     recipientPhone: action.recipientPhone || "",
     subject: action.subject || "",
     message: action.message || "",
+    forceSend: Boolean(action.forceSend),
     aiMode: action.aiMode || "summarize",
     aiPrompt: action.aiPrompt || "",
     aiInput: (action.aiInput || "").slice(0, 600),
@@ -228,6 +223,9 @@ async function diagnoseWorkflowFailure(userId, workflowId) {
       if (original && (nextAction.httpHeaders === "[CONFIGURED_HEADERS]" || nextAction.httpHeaders === undefined)) {
         nextAction.httpHeaders = original.httpHeaders || "";
       }
+      if (original && original.type === "email" && nextAction.forceSend === undefined) {
+        nextAction.forceSend = Boolean(original.forceSend);
+      }
       if (original && original.type === "agent") {
         for (const field of ["agentModel", "agentInstructions", "agentInput", "agentTools", "agentMemoryMode", "agentMemoryKey", "agentMemoryWindow", "agentOutputFormat", "agentMaxTurns"]) {
           if (nextAction[field] === undefined) nextAction[field] = original[field];
@@ -281,6 +279,7 @@ async function applyWorkflowFix(userId, workflowId, proposedPatch, getWorkflowIn
     lastAttemptedFor: null,
     executionStatus: "Pending",
     executionError: "",
+    lastOutput: "",
   }));
 
   const updated = await Workflow.findOneAndUpdate(

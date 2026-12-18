@@ -834,6 +834,17 @@ function CanvasInner({
                     ))}
                   </div>
                 )}
+                <label className="setting-toggle force-send-toggle">
+                  <span>
+                    <strong>Force send</strong>
+                    <small>Send even when a referenced variable is missing or empty.</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(selectedNode.data.forceSend)}
+                    onChange={(event) => updateSelectedAction({ forceSend: event.target.checked })}
+                  />
+                </label>
               </>
             )}
 

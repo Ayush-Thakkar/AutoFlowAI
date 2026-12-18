@@ -30,6 +30,7 @@ function actionSettings(action) {
     recipientPhone: action.recipientPhone || "",
     subject: action.subject || "",
     message: action.message || "",
+    forceSend: Boolean(action.forceSend),
     aiMode: action.aiMode || "summarize",
     aiPrompt: action.aiPrompt || "",
     aiInput: action.aiInput || "",
@@ -110,6 +111,7 @@ const actionSchema = (z) => z.object({
   recipientPhone: z.string().optional().default(""),
   subject: z.string().max(160).optional().default(""),
   message: z.string().max(1000).optional().default(""),
+  forceSend: z.boolean().optional().default(false),
   aiMode: z.enum(["summarize", "action_items", "classify", "custom"]).optional().default("summarize"),
   aiPrompt: z.string().max(1000).optional().default(""),
   aiInput: z.string().max(15000).optional().default(""),
@@ -252,6 +254,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           recipientPhone: a.recipientPhone,
           subject: a.subject,
           message: a.message,
+          forceSend: Boolean(a.forceSend),
           aiMode: a.aiMode,
           aiPrompt: a.aiPrompt,
           agentModel: a.agentModel,
@@ -383,8 +386,15 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           || existing.timeZone !== validated.timeZone
           || actionsChanged
           || existing.notificationEmail !== validated.notificationEmail;
+        const metadataChanged = existing.name !== validated.name
+          || (existing.description || "") !== (validated.description || "")
+          || (existing.category || "General") !== validated.category
+          || JSON.stringify(existing.tags || []) !== JSON.stringify(validated.tags || [])
+          || existing.status !== validated.status
+          || (existing.triggerMode || (existing.triggerAt ? "schedule" : "manual")) !== validated.triggerMode;
+        const configChanged = reminderChanged || metadataChanged;
 
-        if (!reminderChanged) {
+        if (!configChanged) {
           validated.actions = existing.actions.map((action) => action.toObject());
         } else {
           validated.actions = validated.actions.map((action) => ({
@@ -706,7 +716,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
       "Only claim that an operation succeeded when its tool returns a success result. If a tool reports an error, clearly report the failure and do not imply the change was made.",
       "For general questions, distinguish established information from estimates. You do not have live web access; say so when an answer depends on current external facts instead of inventing an up-to-date answer.",
       "Do not infer that an email was delivered, a phone call was placed, or a remote HTTP change succeeded beyond the exact result returned by the relevant tool.",
-      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email, call, table (including append_many), and value (set/get/delete). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
+      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email (forceSend=true bypasses the unresolved-variable check; the default blocks sending if a referenced variable is missing or empty), call, table (including append_many), and value (set/get/delete). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
       "Dynamic variables supported in steps: {{ai_output}}, {{agent_output}}, {{http.body}}, {{http.status}}, {{trigger.payload}}, {{trigger.message}}, {{trigger.sessionId}}, {{trigger.type}}, {{last_output}}, {{workflow.name}}, {{var.KEY}}, {{cred.ALIAS}}, {{table.SLUG}}.",
       "Never expose or ask for raw secret credentials or passwords; refer to credentials by {{cred.alias}}.",
       "Keep replies clear, well-structured with short headings, **bold** key values, and concise bullet lists.",

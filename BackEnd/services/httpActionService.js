@@ -85,7 +85,7 @@ function isPublicAddress(address) {
   return isGlobalUnicast && !isUnspecified && !isLoopback && !isUniqueLocal && !isLinkLocal && !isMulticast && !isDocumentation && !isTransitionRange;
 }
 
-async function resolvePublicAddress(url) {
+async function resolvePublicAddresses(url) {
   const hostname = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (!hostname || hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local") || hostname.endsWith(".internal")) {
     throw new Error("HTTP Request URLs cannot target local or internal hosts.");
@@ -96,16 +96,40 @@ async function resolvePublicAddress(url) {
   if (!records.length || records.some(({ address }) => !isPublicAddress(address))) {
     throw new Error("HTTP Request URLs must resolve only to public IP addresses.");
   }
-  return records[0];
+  return records;
 }
 
-async function requestOnce(url, method, headers, body, resolvedAddress) {
+function pinnedLookup(resolvedAddresses) {
+  return (_hostname, options, callback) => {
+    if (typeof options === "function") {
+      callback = options;
+      options = {};
+    }
+    const requestedFamily = typeof options === "number" ? options : options?.family;
+    const candidates = requestedFamily === 4 || requestedFamily === 6
+      ? resolvedAddresses.filter(({ family }) => family === requestedFamily)
+      : resolvedAddresses;
+    if (!candidates.length) {
+      const error = new Error("No matching public IP address was found for the HTTP Request URL.");
+      error.code = "ENOTFOUND";
+      callback(error);
+      return;
+    }
+    if (options && typeof options === "object" && options.all) {
+      callback(null, candidates.map(({ address, family }) => ({ address, family })));
+      return;
+    }
+    callback(null, candidates[0].address, candidates[0].family);
+  };
+}
+
+async function requestOnce(url, method, headers, body, resolvedAddresses) {
   const transport = url.protocol === "https:" ? https : http;
   return new Promise((resolve, reject) => {
     const request = transport.request(url, {
       method,
       headers,
-      lookup: (_hostname, _options, callback) => callback(null, resolvedAddress.address, resolvedAddress.family),
+      lookup: pinnedLookup(resolvedAddresses),
     }, (response) => {
       const chunks = [];
       let totalBytes = 0;
@@ -156,8 +180,8 @@ async function runHttpAction(action, context = {}) {
 
   let response;
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-    const resolvedAddress = await resolvePublicAddress(url);
-    response = await requestOnce(url, method, headers, body, resolvedAddress);
+    const resolvedAddresses = await resolvePublicAddresses(url);
+    response = await requestOnce(url, method, headers, body, resolvedAddresses);
     const location = response.headers.location;
     const isRedirect = [301, 302, 303, 307, 308].includes(response.status) && location;
     if (!isRedirect) break;

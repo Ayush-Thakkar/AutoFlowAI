@@ -152,6 +152,7 @@ function getWorkflowInput(body) {
     recipientPhone: (action.recipientPhone || "").trim(),
     subject: (action.subject || "").trim(),
     message: (action.message || "").trim(),
+    forceSend: Boolean(action.forceSend),
     aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
     aiPrompt: (action.aiPrompt || "").trim(),
     aiInput: (action.aiInput || "").trim(),
@@ -196,6 +197,7 @@ function getWorkflowInput(body) {
       recipientEmail: legacyEmail,
       subject: `AutoFlowAI reminder: ${body.name || "Workflow"}`,
       message: body.description || "Your workflow is due.",
+      forceSend: false,
       aiMode: "summarize",
       aiPrompt: "",
       aiInput: "",
@@ -432,6 +434,7 @@ async function updateWorkflow(req, res, next) {
       recipientPhone: action.recipientPhone,
       subject: action.subject,
       message: action.message,
+      forceSend: Boolean(action.forceSend),
       aiMode: action.aiMode || "summarize",
       aiPrompt: action.aiPrompt || "",
       aiInput: action.aiInput || "",
@@ -467,7 +470,15 @@ async function updateWorkflow(req, res, next) {
     const reminderChanged = previousTriggerTime !== nextTriggerTime || oldActions !== newActions ||
       existingWorkflow.recurrence !== input.recurrence || existingWorkflow.timeZone !== input.timeZone ||
       existingWorkflow.notificationEmail !== input.notificationEmail;
-    if (reminderChanged) {
+    const existingTriggerMode = existingWorkflow.triggerMode || (existingWorkflow.triggerAt ? "schedule" : "manual");
+    const metadataChanged = existingWorkflow.name !== input.name ||
+      (existingWorkflow.description || "") !== (input.description || "") ||
+      (existingWorkflow.category || "General") !== input.category ||
+      JSON.stringify(existingWorkflow.tags || []) !== JSON.stringify(input.tags || []) ||
+      existingWorkflow.status !== input.status ||
+      existingTriggerMode !== input.triggerMode;
+    const configChanged = reminderChanged || metadataChanged;
+    if (configChanged) {
       input.actions = input.actions.map((action) => ({ ...action, lastAttemptedFor: null, executionStatus: "Pending", executionError: "", lastOutput: "" }));
     } else {
       input.actions = existingWorkflow.actions.map((action) => action.toObject());
@@ -561,6 +572,7 @@ async function duplicateWorkflow(req, res, next) {
         recipientPhone: action.recipientPhone,
         subject: action.subject,
         message: action.message,
+        forceSend: Boolean(action.forceSend),
         aiMode: action.aiMode || "summarize",
         aiPrompt: action.aiPrompt || "",
         aiInput: action.aiInput || "",

@@ -10,6 +10,7 @@ const workflowActionSchema = new mongoose.Schema({
   recipientPhone: { type: String, trim: true, default: "" },
   subject: { type: String, trim: true, maxlength: 160, default: "" },
   message: { type: String, trim: true, maxlength: 1000, default: "" },
+  forceSend: { type: Boolean, default: false },
   aiMode: {
     type: String,
     enum: ["summarize", "action_items", "classify", "custom"],

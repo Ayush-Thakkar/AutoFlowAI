@@ -1,4 +1,5 @@
 const nodemailer = require("nodemailer");
+const { findUnresolvedVariables } = require("./aiService");
 
 function escapeHtml(value) {
   return String(value)
@@ -58,6 +59,34 @@ async function sendWorkflowReminder(workflow) {
   });
 }
 
+function unresolvedReferenceError(unresolved, fieldLabel = "") {
+  const listed = unresolved.length === 1
+    ? unresolved[0]
+    : `${unresolved.slice(0, -1).join(", ")} and ${unresolved[unresolved.length - 1]}`;
+  const field = fieldLabel ? ` (${fieldLabel})` : "";
+  const suggestion = fieldLabel
+    ? "Check the recipient value or referenced data; Force send cannot bypass an unresolved recipient."
+    : "Check the previous steps or referenced data, or enable Force send on this Email step to send it anyway.";
+  const error = new Error(
+    `Email was not sent because ${listed}${field} could not be resolved to a non-empty value. ${suggestion}`
+  );
+  error.status = 400;
+  return error;
+}
+
+function assertEmailVariablesResolved(action, context = {}) {
+  const unresolvedRecipient = findUnresolvedVariables(action.recipientEmail, context);
+  if (unresolvedRecipient.length) {
+    throw unresolvedReferenceError(unresolvedRecipient, "recipient email");
+  }
+  if (action.forceSend) return;
+  const unresolved = findUnresolvedVariables([
+    action.subject,
+    action.message,
+  ], context);
+  if (unresolved.length) throw unresolvedReferenceError(unresolved);
+}
+
 async function sendEmailAction(action, workflow) {
   const transporter = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
@@ -108,4 +137,4 @@ async function sendPartnerAccepted({ email, partnerName }) {
   });
 }
 
-module.exports = { isEmailConfigured, sendWorkflowReminder, sendEmailAction, sendPartnerInvite, sendPartnerAccepted, markdownToHtml, markdownToPlainText };
+module.exports = { isEmailConfigured, assertEmailVariablesResolved, sendWorkflowReminder, sendEmailAction, sendPartnerInvite, sendPartnerAccepted, markdownToHtml, markdownToPlainText };

@@ -9,6 +9,7 @@ const workspaceRoutes = require("./routes/workspaceRoutes");
 const agentRoutes = require("./routes/agentRoutes");
 const webhookRoutes = require("./routes/webhookRoutes");
 const personalRoutes = require("./routes/personalRoutes");
+const templateRoutes = require("./routes/templateRoutes");
 const { getSecret } = require("./services/authService");
 const { startWorkflowReminderJob } = require("./jobs/workflowReminderJob");
 
@@ -39,6 +40,7 @@ app.use("/api/workflows", workflowRoutes);
 app.use("/api/agent", agentRoutes);
 app.use("/api/webhooks", webhookRoutes);
 app.use("/api/personal", personalRoutes);
+app.use("/api/templates", templateRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);

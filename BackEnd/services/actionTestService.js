@@ -1,4 +1,4 @@
-const { isEmailConfigured, sendEmailAction } = require("./emailService");
+const { isEmailConfigured, assertEmailVariablesResolved, sendEmailAction } = require("./emailService");
 const { runAiAction, renderVariables } = require("./aiService");
 const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
@@ -54,6 +54,7 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
   let toolTrace = [];
 
   if (action.type === "email") {
+    assertEmailVariablesResolved(action, context);
     const renderedRecipient = renderVariables(String(action.recipientEmail || "").trim(), context);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(renderedRecipient)) {
       const error = new Error("Enter a valid recipient email before testing this email step.");

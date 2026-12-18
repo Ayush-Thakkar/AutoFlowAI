@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   Bot,
   CheckCircle2,
@@ -75,6 +75,16 @@ export default function PersonalPanel({
   const [diagnosingId, setDiagnosingId] = useState("");
   const [applyingId, setApplyingId] = useState("");
 
+  const activeDiagnoses = useMemo(() => {
+    const candidatesById = new Map(autofixCandidates.map((candidate) => [candidate.id, candidate]));
+    return Object.fromEntries(
+      Object.entries(diagnosesByWorkflow).filter(([workflowId, diagnosis]) => {
+        const candidate = candidatesById.get(workflowId);
+        return candidate && diagnosis.candidateUpdatedAt === (candidate.updatedAt || "");
+      })
+    );
+  }, [autofixCandidates, diagnosesByWorkflow]);
+
   function copyToken(token) {
     navigator.clipboard?.writeText(token);
     setCopiedKey(token);
@@ -132,11 +142,19 @@ export default function PersonalPanel({
   }
 
   async function handleDiagnose(workflowId) {
+    const candidate = autofixCandidates.find((item) => item.id === workflowId);
     setDiagnosingId(workflowId);
     try {
       const result = await onDiagnoseAutofix(workflowId);
       if (result) {
-        setDiagnosesByWorkflow((prev) => ({ ...prev, [workflowId]: result }));
+        const activeIds = new Set(autofixCandidates.map((item) => item.id));
+        setDiagnosesByWorkflow((prev) => {
+          const next = Object.fromEntries(
+            Object.entries(prev).filter(([id]) => activeIds.has(id))
+          );
+          next[workflowId] = { ...result, candidateUpdatedAt: candidate?.updatedAt || "" };
+          return next;
+        });
       }
     } finally {
       setDiagnosingId("");
@@ -144,7 +162,7 @@ export default function PersonalPanel({
   }
 
   async function handleApply(workflowId) {
-    const diagnosis = diagnosesByWorkflow[workflowId];
+    const diagnosis = activeDiagnoses[workflowId] || diagnosesByWorkflow[workflowId];
     if (!diagnosis?.proposedPatch) return;
     setApplyingId(workflowId);
     try {
@@ -713,7 +731,7 @@ export default function PersonalPanel({
               </div>
             ) : (
               autofixCandidates.map((item) => {
-                const diagnosis = diagnosesByWorkflow[item.id];
+                const diagnosis = activeDiagnoses[item.id];
                 const latestFailure = item.recentFailures?.[0];
                 return (
                   <article className="autofix-card" key={item.id}>

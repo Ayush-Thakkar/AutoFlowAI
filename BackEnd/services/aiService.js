@@ -45,19 +45,97 @@ function buildSystemInstruction(mode, customPrompt) {
   return `You summarize documents and notes into a clear, concise summary with key takeaways.${extra}`;
 }
 
+function formatVariableValue(value) {
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function resolveVariableReference(reference, context = {}) {
+  const simpleReferences = {
+    ai_output: context.aiOutput,
+    "http.body": context.httpBody,
+    "http.status": context.httpStatus,
+    "trigger.payload": context.triggerPayloadText,
+    "trigger.message": context.triggerMessage,
+    "trigger.sessionId": context.triggerSessionId,
+    "trigger.type": context.triggerType,
+    agent_output: context.agentOutput,
+    last_output: context.lastOutput,
+    "workflow.name": context.workflowName,
+  };
+  if (Object.prototype.hasOwnProperty.call(simpleReferences, reference)) {
+    return { recognized: true, value: simpleReferences[reference] == null ? "" : String(simpleReferences[reference]) };
+  }
+
+  let match = /^var\.([A-Za-z0-9_]+)$/.exec(reference);
+  if (match) {
+    const key = match[1];
+    const value = context.variables && Object.prototype.hasOwnProperty.call(context.variables, key)
+      ? context.variables[key]
+      : "";
+    return { recognized: true, value: value == null ? "" : String(value) };
+  }
+
+  match = /^cred\.([a-z0-9_-]+)$/i.exec(reference);
+  if (match) {
+    const key = match[1].toLowerCase();
+    const value = context.credentials && Object.prototype.hasOwnProperty.call(context.credentials, key)
+      ? context.credentials[key]
+      : "";
+    return { recognized: true, value: value == null ? "" : String(value) };
+  }
+
+  match = /^table\.([a-z0-9_-]+)$/i.exec(reference);
+  if (match) {
+    const key = match[1].toLowerCase();
+    const value = context.tables && Object.prototype.hasOwnProperty.call(context.tables, key)
+      ? context.tables[key]
+      : "";
+    return { recognized: true, value: value == null ? "" : String(value) };
+  }
+
+  match = /^value\.([a-z][a-z0-9_-]{0,59})$/i.exec(reference);
+  if (match) {
+    const key = match[1].toLowerCase();
+    const value = context.values && Object.prototype.hasOwnProperty.call(context.values, key)
+      ? context.values[key]
+      : "";
+    return { recognized: true, value: formatVariableValue(value) };
+  }
+
+  return { recognized: false, value: "" };
+}
+
+function findUnresolvedVariables(templates, context = {}) {
+  const texts = Array.isArray(templates) ? templates : [templates];
+  const unresolved = [];
+  const seen = new Set();
+  for (const template of texts) {
+    const text = String(template ?? "");
+    for (const match of text.matchAll(/\{\{([^{}]*)\}\}/g)) {
+      const token = match[0];
+      if (seen.has(token)) continue;
+      seen.add(token);
+      const reference = resolveVariableReference(match[1], context);
+      if (!reference.recognized || reference.value.trim() === "") unresolved.push(token);
+    }
+  }
+  return unresolved;
+}
+
 function renderVariables(text, context = {}) {
   if (!text) return "";
   let rendered = String(text)
-    .replaceAll("{{ai_output}}", context.aiOutput || "")
-    .replaceAll("{{http.body}}", context.httpBody || "")
-    .replaceAll("{{http.status}}", context.httpStatus ? String(context.httpStatus) : "")
-    .replaceAll("{{trigger.payload}}", context.triggerPayloadText || "")
-    .replaceAll("{{trigger.message}}", context.triggerMessage || "")
-    .replaceAll("{{trigger.sessionId}}", context.triggerSessionId || "")
-    .replaceAll("{{trigger.type}}", context.triggerType || "")
-    .replaceAll("{{agent_output}}", context.agentOutput || "")
-    .replaceAll("{{last_output}}", context.lastOutput || "")
-    .replaceAll("{{workflow.name}}", context.workflowName || "");
+    .replaceAll("{{ai_output}}", formatVariableValue(context.aiOutput))
+    .replaceAll("{{http.body}}", formatVariableValue(context.httpBody))
+    .replaceAll("{{http.status}}", formatVariableValue(context.httpStatus))
+    .replaceAll("{{trigger.payload}}", formatVariableValue(context.triggerPayloadText))
+    .replaceAll("{{trigger.message}}", formatVariableValue(context.triggerMessage))
+    .replaceAll("{{trigger.sessionId}}", formatVariableValue(context.triggerSessionId))
+    .replaceAll("{{trigger.type}}", formatVariableValue(context.triggerType))
+    .replaceAll("{{agent_output}}", formatVariableValue(context.agentOutput))
+    .replaceAll("{{last_output}}", formatVariableValue(context.lastOutput))
+    .replaceAll("{{workflow.name}}", formatVariableValue(context.workflowName));
 
   rendered = rendered.replace(/\{\{var\.([A-Za-z0-9_]+)\}\}/g, (_, key) => (
     context.variables && Object.prototype.hasOwnProperty.call(context.variables, key)
@@ -82,7 +160,7 @@ function renderVariables(text, context = {}) {
   rendered = rendered.replace(/\{\{value\.([a-z][a-z0-9_-]{0,59})\}\}/gi, (_, name) => {
     const key = String(name).toLowerCase();
     const value = context.values && Object.prototype.hasOwnProperty.call(context.values, key) ? context.values[key] : "";
-    return typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
+    return formatVariableValue(value);
   });
 
   return rendered;
@@ -137,4 +215,4 @@ async function runAiAction(action, context = {}) {
   return output;
 }
 
-module.exports = { runAiAction, renderVariables, getAiConfig };
+module.exports = { runAiAction, renderVariables, findUnresolvedVariables, getAiConfig };

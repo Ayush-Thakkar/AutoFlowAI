@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const ExecutionHistory = require("../models/ExecutionHistory");
 const WorkflowExecutionLock = require("../models/WorkflowExecutionLock");
-const { isEmailConfigured, sendWorkflowReminder, sendEmailAction } = require("./emailService");
+const { isEmailConfigured, assertEmailVariablesResolved, sendWorkflowReminder, sendEmailAction } = require("./emailService");
 const { runAiAction, renderVariables } = require("./aiService");
 const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
@@ -129,6 +129,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
 
   try {
     if (action.type === "email") {
+      assertEmailVariablesResolved(action, context);
       if (!isEmailConfigured()) {
         throw new Error("Email is not configured. Add the SMTP settings to the backend environment.");
       }
