@@ -1,3 +1,5 @@
+const AI_REQUEST_TIMEOUT_MS = 60000;
+
 function getAiConfig() {
   const providerName = (process.env.AGENT_PROVIDER || "openai").trim().toLowerCase();
 
@@ -64,7 +66,7 @@ function resolveVariableReference(reference, context = {}) {
     "workflow.name": context.workflowName,
   };
   if (Object.prototype.hasOwnProperty.call(simpleReferences, reference)) {
-    return { recognized: true, value: simpleReferences[reference] == null ? "" : String(simpleReferences[reference]) };
+    return { recognized: true, value: formatVariableValue(simpleReferences[reference]) };
   }
 
   let match = /^var\.([A-Za-z0-9_]+)$/.exec(reference);
@@ -116,54 +118,22 @@ function findUnresolvedVariables(templates, context = {}) {
       const token = match[0];
       if (seen.has(token)) continue;
       seen.add(token);
-      const reference = resolveVariableReference(match[1], context);
+      const reference = resolveVariableReference(String(match[1]).trim(), context);
       if (!reference.recognized || reference.value.trim() === "") unresolved.push(token);
     }
   }
   return unresolved;
 }
 
+// Render every placeholder in a single pass over the original template so that
+// substituted values (which may come from untrusted triggers, AI output, or
+// external HTTP responses) are never re-expanded as additional placeholders.
 function renderVariables(text, context = {}) {
   if (!text) return "";
-  let rendered = String(text)
-    .replaceAll("{{ai_output}}", formatVariableValue(context.aiOutput))
-    .replaceAll("{{http.body}}", formatVariableValue(context.httpBody))
-    .replaceAll("{{http.status}}", formatVariableValue(context.httpStatus))
-    .replaceAll("{{trigger.payload}}", formatVariableValue(context.triggerPayloadText))
-    .replaceAll("{{trigger.message}}", formatVariableValue(context.triggerMessage))
-    .replaceAll("{{trigger.sessionId}}", formatVariableValue(context.triggerSessionId))
-    .replaceAll("{{trigger.type}}", formatVariableValue(context.triggerType))
-    .replaceAll("{{agent_output}}", formatVariableValue(context.agentOutput))
-    .replaceAll("{{last_output}}", formatVariableValue(context.lastOutput))
-    .replaceAll("{{workflow.name}}", formatVariableValue(context.workflowName));
-
-  rendered = rendered.replace(/\{\{var\.([A-Za-z0-9_]+)\}\}/g, (_, key) => (
-    context.variables && Object.prototype.hasOwnProperty.call(context.variables, key)
-      ? String(context.variables[key] ?? "")
-      : ""
-  ));
-
-  rendered = rendered.replace(/\{\{cred\.([a-z0-9_-]+)\}\}/gi, (_, alias) => {
-    const key = String(alias).toLowerCase();
-    return context.credentials && Object.prototype.hasOwnProperty.call(context.credentials, key)
-      ? String(context.credentials[key] ?? "")
-      : "";
+  return String(text).replace(/\{\{([^{}]*)\}\}/g, (token, rawReference) => {
+    const resolved = resolveVariableReference(String(rawReference).trim(), context);
+    return resolved.recognized ? resolved.value : token;
   });
-
-  rendered = rendered.replace(/\{\{table\.([a-z0-9_-]+)\}\}/gi, (_, slug) => {
-    const key = String(slug).toLowerCase();
-    return context.tables && Object.prototype.hasOwnProperty.call(context.tables, key)
-      ? String(context.tables[key] ?? "")
-      : "";
-  });
-
-  rendered = rendered.replace(/\{\{value\.([a-z][a-z0-9_-]{0,59})\}\}/gi, (_, name) => {
-    const key = String(name).toLowerCase();
-    const value = context.values && Object.prototype.hasOwnProperty.call(context.values, key) ? context.values[key] : "";
-    return formatVariableValue(value);
-  });
-
-  return rendered;
 }
 
 async function runAiAction(action, context = {}) {
@@ -190,6 +160,7 @@ async function runAiAction(action, context = {}) {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     },
+    signal: AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS),
     body: JSON.stringify({
       model,
       messages: [

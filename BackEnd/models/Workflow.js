@@ -33,7 +33,7 @@ const workflowActionSchema = new mongoose.Schema({
   httpMethod: {
     type: String,
     enum: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    default: "POST",
+    default: "GET",
   },
   httpUrl: { type: String, trim: true, maxlength: 1000, default: "" },
   httpHeaders: { type: String, trim: true, maxlength: 2000, default: "" },

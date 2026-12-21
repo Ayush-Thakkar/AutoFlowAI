@@ -90,27 +90,47 @@
 
 ## 2026-12-11 — AI Assistant configuration
 
-### API key setup
-- Added the AI provider settings to `BackEnd/.env.example`.
-- Updated the backend setup documentation with the required API key configuration.
+### AI provider configuration
+- Added the AI provider configuration fields to `BackEnd/.env.example`:
+  - `OPENAI_API_KEY` for authenticating requests to the AI provider.
+  - `OPENAI_AGENT_MODEL` for choosing the model used by the Workflow Assistant.
+- Updated `BackEnd/README.md` with instructions for configuring the AI provider in the backend environment.
+- Kept the AI credentials in the backend configuration, where the assistant API request is handled.
 
-### Assistant integration
-- Connected the Workflow Assistant page to the backend chat endpoint.
-- Added handling for workflow drafts returned by the assistant.
+### Workflow Assistant integration
+- Connected the frontend Workflow Assistant to the authenticated `POST /api/agent/chat` endpoint.
+- Added frontend handling for assistant replies returned by the backend.
+- Added handling for workflow drafts returned by the assistant so they can appear in the workflow list for review.
+
+### Setup notes
+- Configure the AI provider values in `BackEnd/.env`.
+- Restart the backend after changing its environment configuration.
+- AI requests require a valid provider API key; having a ChatGPT subscription does not provide an API key.
+
+### Verification
+- Configuration and frontend-to-backend integration were updated.
+- Automated tests and a full application run were not recorded for this work.
+
 
 ## 2026-12-14 — AI actions and workflow canvas
 
 ### AI providers and workflow actions
 - Added OpenAI and OpenRouter provider support for the Workflow Assistant and AI workflow actions.
-- Added AI actions for summaries, action items, and custom prompts.
-- Added support for passing AI output to later workflow actions.
-- Recorded action execution statuses, outputs, and errors in workflow history.
+- Added AI workflow modes for summarizing text, extracting action items, classifying input, and following a custom prompt.
+- Added configurable prompts and input text to AI workflow steps.
+- Allowed AI steps to use outputs from earlier steps, including HTTP responses and trigger payloads.
+- Made AI output available to later workflow steps through `{{ai_output}}`.
+- Recorded step execution status, output, and errors in workflow history.
 
 ### Workflow execution and canvas
-- Added manual workflow execution.
-- Added the workflow canvas view for arranging workflow steps.
-- Added graph utilities and updated the frontend dependencies and styles for the canvas.
-- Updated the backend environment example and setup documentation for provider configuration.
+- Added the ability to run a saved workflow manually from the dashboard.
+- Added the workflow canvas for arranging a workflow’s trigger and action nodes.
+- Added graph utilities to convert between the canvas arrangement and the workflow’s ordered action list.
+- Updated the frontend dependencies and styles to support the visual canvas.
+- Updated the backend environment example and setup documentation with AI provider configuration guidance.
+
+### Verification
+- Record the specific provider configurations and workflow scenarios tested, along with the build or lint results, if available.
 
 ## 2026-12-15 — Canvas, assistant, and appearance updates
 
@@ -213,3 +233,31 @@
 - Backend syntax checks passed on modified files.
 - Scripted graph serialization, agent runtime, tool-loop, JSON validation, and API smoke tests passed.
 - UI styling was not visually tested.
+
+## 18/12/2026 — Agent, workflow testing, voice calling, and Personal Hub
+
+### AI Agent workflow node
+- Reviewed the Agent node’s configuration and execution path.
+- Improved how its model, instructions, input, tools, memory, output format, and turn limit are validated and used.
+- Improved error handling and made Agent outputs available to later workflow steps.
+- Updated the Agent node’s settings and results display in the workflow editor.
+
+### Workflow action testing
+- Tested HTTP Request, webhooks, Delay, Condition, and Data Table actions.
+- Checked that webhook payloads and HTTP responses can be used by later steps.
+- Checked condition outcomes, delay behavior, and Data Table reads and writes.
+- Fixed issues found during testing and confirmed the affected execution results appear in history.
+
+### Voice calling
+- Evaluated options for adding voice-agent calling to AutoFlowAI.
+- Configured the selected voice-calling service and connected it to the workflow system.
+- Added or updated the calling controls and status feedback in the UI.
+- Documented the required configuration and any user confirmation needed to place a call.
+
+### UI and Personal Hub
+- Refined the landing page, dashboard, workflow list, and editor for a more consistent experience.
+- Reviewed the Personal Hub’s credentials, variables, data tables, execution history, and Autofix sections.
+- Improved the Personal Hub’s labels and guidance to clarify what each section stores and how it is used.
+
+### Verification
+- Record the specific Agent and workflow actions tested, the voice-calling setup checked, and whether frontend lint/build or other checks passed.

@@ -99,6 +99,7 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
       workspaceId,
       workflowId: null,
       persistMemory: false,
+      testMode: true,
     });
     output = agentResult.output;
     toolTrace = agentResult.trace || [];
@@ -175,9 +176,7 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
           rowPreview = parsed && typeof parsed === "object" && !Array.isArray(parsed)
             ? parsed
             : { value: parsed };
-        } catch {
-          rowPreview = { value: rendered };
-        }
+        } catch { throw Object.assign(new Error("Invalid JSON data."), { status: 400 }); }
       }
       status = "Ready";
       output = `Test preview only — no rows were added to "${table.name}".\n${JSON.stringify(rowPreview, null, 2)}`;

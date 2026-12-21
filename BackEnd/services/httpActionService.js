@@ -156,8 +156,9 @@ async function requestOnce(url, method, headers, body, resolvedAddresses) {
 }
 
 async function runHttpAction(action, context = {}) {
-  let method = (action.httpMethod || "POST").toUpperCase();
+  let method = (action.httpMethod || "GET").toUpperCase();
   let rawUrl = renderVariables((action.httpUrl || "").trim(), context);
+  if (!rawUrl) throw new Error("HTTP Request URL is required.");
   let url;
   try { url = new URL(rawUrl); }
   catch { throw new Error("Enter a valid http:// or https:// URL for the HTTP Request step."); }

@@ -103,7 +103,7 @@ function sanitizeActionsForAi(actions) {
     agentMemoryWindow: action.agentMemoryWindow || 10,
     agentOutputFormat: action.agentOutputFormat || "text",
     agentMaxTurns: action.agentMaxTurns || 5,
-    httpMethod: action.httpMethod || "POST",
+    httpMethod: action.httpMethod || "GET",
     httpUrl: action.httpUrl || "",
     // Mask header values so secrets are never leaked to the LLM.
     httpHeaders: action.httpHeaders ? "[CONFIGURED_HEADERS]" : "",
@@ -193,6 +193,7 @@ async function diagnoseWorkflowFailure(userId, workflowId) {
         { role: "user", content: JSON.stringify(contextPayload, null, 2) },
       ],
     }),
+    signal: AbortSignal.timeout(60000),
   });
 
   const payload = await response.json().catch(() => ({}));
@@ -274,6 +275,15 @@ async function applyWorkflowFix(userId, workflowId, proposedPatch, getWorkflowIn
   };
 
   const validated = getWorkflowInput(mergedBody);
+  if (String(workflow.owner) !== String(userId)) {
+    const personalReferencePattern = /\{\{\s*(?:cred|var|table|value)\./i;
+    const containsPersonalReferences = validated.actions.some((action) => personalReferencePattern.test(JSON.stringify(action ?? {})));
+    if (containsPersonalReferences) {
+      const err = new Error("Only the workspace owner can use personal credentials, variables, data tables, or stored values in a shared workflow.");
+      err.status = 403;
+      throw err;
+    }
+  }
   validated.actions = validated.actions.map((action) => ({
     ...action,
     lastAttemptedFor: null,

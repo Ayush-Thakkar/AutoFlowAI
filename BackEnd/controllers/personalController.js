@@ -40,9 +40,9 @@ function getPlatformCapabilities() {
       platform: "SMTP Email Delivery",
       nodeType: "email",
       configured: isEmailConfigured(),
-      account: process.env.EMAIL_FROM || process.env.SMTP_USER || "Not configured",
+      account: isEmailConfigured() ? "SMTP configured" : "Not configured",
       detail: isEmailConfigured()
-        ? `Connected via ${process.env.SMTP_HOST}`
+        ? "Outbound email delivery is configured on the server."
         : "Set SMTP_HOST, SMTP_USER, and SMTP_PASS in BackEnd/.env",
     },
     {
@@ -196,11 +196,13 @@ async function deleteCredential(req, res, next) {
 async function listNodeExecutions(req, res, next) {
   try {
     const query = { owner: req.user._id };
-    if (req.query.actionType && req.query.actionType !== "all") {
-      query.actionType = req.query.actionType;
+    const actionType = typeof req.query.actionType === "string" ? req.query.actionType : "";
+    const status = typeof req.query.status === "string" ? req.query.status : "";
+    if (actionType && actionType !== "all") {
+      query.actionType = actionType;
     }
-    if (req.query.status && req.query.status !== "all") {
-      query.status = req.query.status;
+    if (status && status !== "all") {
+      query.status = status;
     }
     const entries = await NodeTestExecution.find(query)
       .sort({ testedAt: -1 })
@@ -469,6 +471,7 @@ async function getAutofixCandidates(req, res, next) {
 
 async function diagnoseAutofix(req, res, next) {
   try {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) return res.status(400).json({ message: "Invalid workflow ID." });
     const result = await diagnoseWorkflowFailure(req.user._id, req.params.workflowId);
     res.json(result);
   } catch (error) {
@@ -478,6 +481,7 @@ async function diagnoseAutofix(req, res, next) {
 
 async function applyAutofix(req, res, next) {
   try {
+    if (!mongoose.isValidObjectId(req.params.workflowId)) return res.status(400).json({ message: "Invalid workflow ID." });
     const updated = await applyWorkflowFix(req.user._id, req.params.workflowId, req.body?.proposedPatch, getWorkflowInput);
     res.json({ message: `Applied Autofix to "${updated.name}".`, workflow: updated });
   } catch (error) {

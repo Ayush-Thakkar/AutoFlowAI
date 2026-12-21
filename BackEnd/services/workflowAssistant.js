@@ -8,7 +8,7 @@ const Variable = require("../models/Variable");
 const DataTable = require("../models/DataTable");
 const NodeTestExecution = require("../models/NodeTestExecution");
 const { getSharedOwners } = require("./sharedAccessService");
-const { getWorkflowInput } = require("../controllers/workflowController");
+const { getWorkflowInput, hasPersonalDataReferences } = require("../controllers/workflowController");
 const { executeWorkflow } = require("./workflowExecutionService");
 const { testWorkflowAction, summarizeTestedStep } = require("./actionTestService");
 const { diagnoseWorkflowFailure, applyWorkflowFix, listSuspectedWorkflows } = require("./autofixService");
@@ -43,7 +43,7 @@ function actionSettings(action) {
     agentMemoryWindow: action.agentMemoryWindow || 10,
     agentOutputFormat: action.agentOutputFormat || "text",
     agentMaxTurns: action.agentMaxTurns || 5,
-    httpMethod: action.httpMethod || "POST",
+    httpMethod: action.httpMethod || "GET",
     httpUrl: action.httpUrl || "",
     httpHeaders: action.httpHeaders || "",
     httpBody: action.httpBody || "",
@@ -377,6 +377,9 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           actions: patch.actions ?? existing.actions.map((a) => a.toObject()),
         };
         const validated = getWorkflowInput(merged);
+        if (String(existing.owner) !== String(userId) && hasPersonalDataReferences(validated.actions)) {
+          return "Only the workspace owner can use personal credentials, variables, data tables, or stored values in a shared workflow.";
+        }
         const previousTriggerTime = existing.triggerAt ? new Date(existing.triggerAt).getTime() : null;
         const nextTriggerTime = validated.triggerAt ? new Date(validated.triggerAt).getTime() : null;
         const actionsChanged = JSON.stringify(existing.actions.map(actionSettings))
@@ -470,6 +473,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         triggerType: "manual",
         runAt: new Date(),
         triggerPayload: payload,
+        blockPersonalData: String(workflow.owner) !== String(userId),
       });
       updatedWorkflow = { ...workflow.toObject(), accessRole: String(workflow.owner) === String(userId) ? "owner" : "admin" };
       refreshRequired = true;
@@ -499,7 +503,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           sampleInput,
           workflowName,
           userId,
-          dataOwnerId: selectedWorkspace ? selectedWorkspace.owner : userId,
+          dataOwnerId: selectedWorkspace && String(selectedWorkspace.owner) === String(userId) ? selectedWorkspace.owner : userId,
           workspaceId: selectedWorkspace ? String(selectedWorkspace._id) : null,
         });
         await NodeTestExecution.create({
@@ -701,7 +705,10 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         refreshRequired = true;
         return JSON.stringify({ applied: true, workflowName: fixed.name, diagnosis: diagnosis.diagnosis, changes: diagnosis.summaryOfChanges });
       }
-      return JSON.stringify({ applied: false, ...diagnosis });
+      // currentActions can contain raw HTTP headers/secrets and is already
+      // available in the editor, so never send it back to the AI provider.
+      const { currentActions: _currentActions, ...safeDiagnosis } = diagnosis;
+      return JSON.stringify({ applied: false, ...safeDiagnosis });
     },
   });
 

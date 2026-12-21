@@ -71,7 +71,10 @@ function readCookie(req, cookieName) {
 
 function sessionCookieOptions() {
   const isProduction = process.env.NODE_ENV === "production";
-  const sameSite = process.env.COOKIE_SAME_SITE || (isProduction ? "none" : "lax");
+  // SameSite=None is only used when explicitly requested (for a genuinely
+  // cross-site frontend). Defaulting to Lax blocks cross-site CSRF requests.
+  const requestedSameSite = String(process.env.COOKIE_SAME_SITE || "lax").trim().toLowerCase();
+  const sameSite = ["lax", "strict", "none"].includes(requestedSameSite) ? requestedSameSite : "lax";
   return {
     httpOnly: true,
     secure: isProduction || sameSite === "none",

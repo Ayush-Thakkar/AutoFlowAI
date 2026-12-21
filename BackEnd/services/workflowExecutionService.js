@@ -47,7 +47,7 @@ function stepRecipientLabel(action, context = {}) {
   if (action.type === "call") return renderVariables(action.recipientPhone || "", context).trim();
   if (action.type === "ai") return action.aiMode || "summarize";
   if (action.type === "agent") return action.agentModel || "default model";
-  if (action.type === "http") return `${action.httpMethod || "POST"} ${action.httpUrl || ""}`.trim();
+  if (action.type === "http") return `${action.httpMethod || "GET"} ${action.httpUrl || ""}`.trim();
   if (action.type === "condition") return `${action.conditionSource || "last_output"} ${action.conditionOperator || "contains"}`;
   if (action.type === "delay") return `${action.delaySeconds || 5}s wait`;
   if (action.type === "table") return `${action.tableOperation || "read"} ${action.tableSlug || "table"}`;
@@ -55,7 +55,7 @@ function stepRecipientLabel(action, context = {}) {
   return action.type;
 }
 
-async function runSingleAction(workflow, action, { triggerType, runAt, context }) {
+async function runSingleAction(workflow, action, { triggerType, runAt, context, dataOwnerId = workflow.owner }) {
   if (triggerType === "scheduled" && sameInstant(action.lastAttemptedFor, workflow.triggerAt)) {
     return { skipped: true, haltFlow: false };
   }
@@ -152,7 +152,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       context.lastOutput = outputText;
     } else if (action.type === "agent") {
       const agentResult = await runAgentAction(action, context, {
-        ownerId: workflow.owner,
+        ownerId: dataOwnerId,
         workspaceId: workflow.workspace,
         workflowId: workflow._id,
       });
@@ -192,13 +192,14 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context }
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
     } else if (action.type === "table") {
-      const tableResult = await runTableAction(action, workflow.owner, context);
+      if (!dataOwnerId) throw new Error("Personal Data Table steps can only run when the workflow owner runs the workflow.");
+      const tableResult = await runTableAction(action, dataOwnerId, context);
       outputText = tableResult.output;
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
       context.lastOutput = outputText;
     } else if (action.type === "value") {
-      const valueResult = await runValueAction(action, { ownerId: workflow.owner, workspaceId: workflow.workspace, context });
+      const valueResult = await runValueAction(action, { ownerId: dataOwnerId, workspaceId: workflow.workspace, context });
       outputText = valueResult.output;
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
@@ -252,9 +253,13 @@ async function executeWorkflowUnlocked(workflow, {
   triggerPayload = null,
   triggerMessage = null,
   triggerSessionId = null,
+  blockPersonalData = false,
 } = {}) {
   const results = [];
-  const personalContext = await loadPersonalContext(workflow.owner);
+  // Non-owner workspace admins may run shared workflows, but those runs must
+  // never resolve the owner's private credentials, variables, or tables.
+  const dataOwnerId = blockPersonalData ? null : workflow.owner;
+  const personalContext = await loadPersonalContext(dataOwnerId);
   const payloadObject = triggerPayload && typeof triggerPayload === "object" && !Array.isArray(triggerPayload) ? triggerPayload : null;
   const resolvedMessage = triggerMessage !== null && triggerMessage !== undefined
     ? String(triggerMessage)
@@ -275,7 +280,7 @@ async function executeWorkflowUnlocked(workflow, {
     httpStatus: "",
     lastOutput: "",
     workflowName: workflow.name,
-    ownerId: workflow.owner,
+    ownerId: dataOwnerId,
     workspaceId: workflow.workspace,
     values: {},
     ...personalContext,
@@ -284,7 +289,7 @@ async function executeWorkflowUnlocked(workflow, {
   if (workflow.actions?.length) {
     for (let actionIndex = 0; actionIndex < workflow.actions.length; actionIndex += 1) {
       const action = workflow.actions[actionIndex];
-      const outcome = await runSingleAction(workflow, action, { triggerType, runAt, context });
+      const outcome = await runSingleAction(workflow, action, { triggerType, runAt, context, dataOwnerId });
       if (!outcome.skipped && outcome.result) {
         results.push(outcome.result);
       }

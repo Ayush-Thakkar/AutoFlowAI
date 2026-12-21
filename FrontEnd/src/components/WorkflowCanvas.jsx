@@ -199,6 +199,10 @@ function CanvasInner({
 }) {
   const wrapperRef = useRef(null);
   const previousTouchDistance = useRef(null);
+  const latestGraphRef = useRef({ nodes, edges });
+  useEffect(() => {
+    latestGraphRef.current = { nodes, edges };
+  }, [nodes, edges]);
   const { screenToFlowPosition, getViewport, setViewport } = useReactFlow();
   const [copiedWebhook, setCopiedWebhook] = useState(false);
 
@@ -504,10 +508,18 @@ function CanvasInner({
   function handleTextFileUpload(event) {
     const file = event.target.files?.[0];
     if (!file) return;
+    const targetNodeId = selectedNode?.id;
+    if (!targetNodeId) return;
     const reader = new FileReader();
     reader.onload = () => {
       const text = typeof reader.result === "string" ? reader.result.slice(0, 15000) : "";
-      updateSelectedAction({ aiInput: text });
+      const { nodes: currentNodes, edges: currentEdges } = latestGraphRef.current;
+      const targetNode = currentNodes.find((node) => node.id === targetNodeId);
+      if (!targetNode || targetNode.type !== "actionNode") return;
+      const nextNodes = currentNodes.map((node) =>
+        node.id === targetNodeId ? { ...node, data: { ...node.data, aiInput: text } } : node
+      );
+      onGraphChange(nextNodes, currentEdges);
     };
     reader.readAsText(file);
     event.target.value = "";

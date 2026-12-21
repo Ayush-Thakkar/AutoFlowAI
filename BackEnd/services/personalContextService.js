@@ -80,12 +80,12 @@ async function runTableAction(action, ownerId, context = {}) {
   if (operation === "append_many") {
     let parsed;
     try { parsed = JSON.parse(renderedRaw || context.lastOutput || ""); }
-    catch { throw new Error("Bulk append needs a JSON array of row objects."); }
+    catch { throw Object.assign(new Error("Bulk append needs a JSON array of row objects."), { status: 400 }); }
     if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > 100) {
-      throw new Error("Bulk append needs an array containing 1 to 100 rows.");
+      throw Object.assign(new Error("Bulk append needs an array containing 1 to 100 rows."), { status: 400 });
     }
     if (parsed.some((row) => !row || typeof row !== "object" || Array.isArray(row))) {
-      throw new Error("Every bulk row must be a JSON object.");
+      throw Object.assign(new Error("Every bulk row must be a JSON object."), { status: 400 });
     }
     rowsToAppend = parsed;
   }
@@ -128,7 +128,7 @@ function parseStoredValue(raw, type, context) {
   }
   if (type === "json") {
     try { return JSON.parse(rendered); }
-    catch { throw new Error("Enter valid JSON to store."); }
+    catch { throw Object.assign(new Error("Enter valid JSON to store."), { status: 400 }); }
   }
   return rendered;
 }

@@ -10,9 +10,11 @@ const { getSharedOwners } = require("../services/sharedAccessService");
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const INVITATION_COOLDOWN_DAYS = 7;
 const safeUser = (user) => ({ id: String(user._id), name: user.name, email: user.email, notificationPreferences: user.notificationPreferences || { inviteUpdates: true } });
+const isValidId = (id) => mongoose.isValidObjectId(id);
 
 async function getAccessOwner(req, ownerId) {
   const id = ownerId || String(req.user._id);
+  if (!isValidId(id)) return null;
   const isSelf = id === String(req.user._id);
   if (isSelf) return User.findById(id);
   return User.findOne({
@@ -50,9 +52,16 @@ async function updateProfile(req, res, next) {
 async function changePassword(req, res, next) {
   try {
     const { currentPassword, newPassword } = req.body || {};
+    if (typeof currentPassword !== "string" || currentPassword.length > 128) {
+      return res.status(400).json({ message: "Current password is incorrect." });
+    }
+    if (typeof newPassword !== "string" || newPassword.length < 8 || newPassword.length > 128) {
+      return res.status(400).json({ message: "New password must be between 8 and 128 characters." });
+    }
     const user = await User.findById(req.user._id).select("+passwordSalt +passwordHash");
-    if (!await passwordMatches(currentPassword || "", user.passwordSalt, user.passwordHash)) return res.status(400).json({ message: "Current password is incorrect." });
-    if (typeof newPassword !== "string" || newPassword.length < 8 || newPassword.length > 128) return res.status(400).json({ message: "New password must be between 8 and 128 characters." });
+    if (!user || !await passwordMatches(currentPassword, user.passwordSalt, user.passwordHash)) {
+      return res.status(400).json({ message: "Current password is incorrect." });
+    }
     const hash = await createPasswordHash(newPassword);
     user.passwordSalt = hash.passwordSalt;
     user.passwordHash = hash.passwordHash;
@@ -118,7 +127,7 @@ async function invitePartner(req, res, next) {
       if (alreadyHasWorkspace) return res.status(409).json({ message: "This account already has access to that workspace." });
     }
 
-    const priorInvite = await PartnerInvite.findOne({ owner: owner._id, email });
+    const priorInvite = await PartnerInvite.findOne({ owner: owner._id, email }).select("+tokenHash");
     const now = new Date();
     if (priorInvite?.status === "pending" && priorInvite.expiresAt > now) {
       return res.status(409).json({ message: "An invitation to this email is already pending. Cancel or wait for it before sending another." });
@@ -138,14 +147,30 @@ async function invitePartner(req, res, next) {
       tokenHash: crypto.createHash("sha256").update(crypto.randomBytes(32)).digest("hex"),
       expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000),
     };
-    const invite = priorInvite
-      ? await PartnerInvite.findOneAndUpdate({ _id: priorInvite._id }, inviteValues, { new: true, runValidators: true })
-      : await PartnerInvite.create(inviteValues);
+    const previousInvite = priorInvite ? {
+      workspace: priorInvite.workspace,
+      role: priorInvite.role,
+      status: priorInvite.status,
+      rejectedAt: priorInvite.rejectedAt,
+      cooldownClearedAt: priorInvite.cooldownClearedAt,
+      tokenHash: priorInvite.tokenHash,
+      expiresAt: priorInvite.expiresAt,
+    } : null;
+    let invite;
+    try {
+      invite = priorInvite
+        ? await PartnerInvite.findOneAndUpdate({ _id: priorInvite._id }, inviteValues, { new: true, runValidators: true })
+        : await PartnerInvite.create(inviteValues);
+    } catch (error) {
+      if (error.code === 11000) return res.status(409).json({ message: "An invitation to this email is already being processed. Refresh and try again." });
+      throw error;
+    }
     const appUrl = (process.env.FRONTEND_ORIGIN || "http://localhost:5173").split(",")[0].trim().replace(/\/$/, "");
     try {
       await sendPartnerInvite({ email, ownerName: owner.name, role, appUrl });
     } catch (error) {
-      await PartnerInvite.deleteOne({ _id: invite._id });
+      if (previousInvite) await PartnerInvite.updateOne({ _id: invite._id }, previousInvite).catch(() => {});
+      else await PartnerInvite.deleteOne({ _id: invite._id }).catch(() => {});
       return res.status(503).json({ message: error.message });
     }
     res.status(201).json({ message: `Invitation sent to ${email}.` });
@@ -190,6 +215,7 @@ async function getBlockedInvitations(req, res, next) {
 
 async function unblockInvitationSender(req, res, next) {
   try {
+    if (!isValidId(req.params.inviteId)) return res.status(400).json({ message: "Invalid invitation ID." });
     const invite = await PartnerInvite.findOneAndUpdate({
       _id: req.params.inviteId,
       email: req.user.email,
@@ -204,6 +230,7 @@ async function unblockInvitationSender(req, res, next) {
 
 async function acceptInvite(req, res, next) {
   try {
+    if (!isValidId(req.params.inviteId)) return res.status(400).json({ message: "Invalid invitation ID." });
     const invite = await PartnerInvite.findOne({ _id: req.params.inviteId, email: req.user.email, expiresAt: { $gt: new Date() }, $or: [{ status: "pending" }, { status: { $exists: false } }] });
     if (!invite) return res.status(404).json({ message: "This invitation is no longer available." });
     const workspace = invite.workspace ? await Workspace.findOne({ _id: invite.workspace, owner: invite.owner }).select("_id") : await Workspace.findOne({ owner: invite.owner }).sort({ createdAt: 1 }).select("_id");
@@ -239,6 +266,7 @@ async function acceptInvite(req, res, next) {
 
 async function rejectInvite(req, res, next) {
   try {
+    if (!isValidId(req.params.inviteId)) return res.status(400).json({ message: "Invalid invitation ID." });
     const rejectedAt = new Date();
     const cooldownUntil = new Date(rejectedAt.getTime() + INVITATION_COOLDOWN_DAYS * 24 * 60 * 60 * 1000);
     const invite = await PartnerInvite.findOneAndUpdate(
@@ -253,6 +281,7 @@ async function rejectInvite(req, res, next) {
 
 async function changePartnerRole(req, res, next) {
   try {
+    if (!isValidId(req.params.partnerId)) return res.status(400).json({ message: "Invalid partner ID." });
     if (!["member", "admin"].includes(req.body?.role)) return res.status(400).json({ message: "Choose member or admin access." });
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
@@ -280,6 +309,7 @@ async function changePartnerRole(req, res, next) {
 
 async function removePartner(req, res, next) {
   try {
+    if (!isValidId(req.params.partnerId)) return res.status(400).json({ message: "Invalid partner ID." });
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
     const workspaceId = String(req.query.workspaceId || "");
@@ -301,6 +331,7 @@ async function removePartner(req, res, next) {
 
 async function cancelInvite(req, res, next) {
   try {
+    if (!isValidId(req.params.inviteId)) return res.status(400).json({ message: "Invalid invitation ID." });
     const owner = await getAccessOwner(req, req.query.ownerId);
     if (!owner) return res.status(403).json({ message: "Only the account owner or an admin can manage access." });
     const workspaceId = String(req.query.workspaceId || "");

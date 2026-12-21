@@ -30,6 +30,29 @@ app.use(cors({
 }));
 app.use(express.json());
 
+const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const FORM_CONTENT_TYPES = new Set(["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]);
+const INTERNAL_ERROR_NAMES = new Set([
+  "CastError", "ValidationError", "ValidatorError", "MongoServerError", "MongoError",
+  "BSONError", "StrictModeError", "TypeError", "ReferenceError", "SyntaxError", "RangeError",
+]);
+
+app.use("/api", (req, res, next) => {
+  if (!UNSAFE_METHODS.has(req.method)) return next();
+  // Webhook triggers are authenticated by their own secret URL token and are
+  // intended for external callers.
+  if (req.originalUrl.startsWith("/api/webhooks/")) return next();
+  const origin = req.headers.origin;
+  if (origin && !allowedOrigins.includes(origin)) {
+    return res.status(403).json({ message: "This website is not allowed to make changes to the API." });
+  }
+  const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  if (FORM_CONTENT_TYPES.has(contentType)) {
+    return res.status(403).json({ message: "State-changing API requests must use JSON." });
+  }
+  next();
+});
+
 app.get("/", (req, res) => {
   res.json({ message: "AutoFlow AI API is running" });
 });
@@ -44,8 +67,10 @@ app.use("/api/templates", templateRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(err.status || 500).json({
-    message: err.message || "Something went wrong on the server.",
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
+  const internalError = INTERNAL_ERROR_NAMES.has(err.name) || String(err.name || "").startsWith("Mongo");
+  res.status(status).json({
+    message: internalError ? "Something went wrong on the server." : (err.message || "Something went wrong on the server."),
   });
 });
 

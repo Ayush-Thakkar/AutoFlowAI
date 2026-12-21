@@ -142,6 +142,7 @@ export default function PersonalPanel({
   }
 
   async function handleDiagnose(workflowId) {
+    if (diagnosingId || applyingId) return;
     const candidate = autofixCandidates.find((item) => item.id === workflowId);
     setDiagnosingId(workflowId);
     try {
@@ -162,6 +163,7 @@ export default function PersonalPanel({
   }
 
   async function handleApply(workflowId) {
+    if (diagnosingId || applyingId) return;
     const diagnosis = activeDiagnoses[workflowId] || diagnosesByWorkflow[workflowId];
     if (!diagnosis?.proposedPatch) return;
     setApplyingId(workflowId);
@@ -759,7 +761,7 @@ export default function PersonalPanel({
                         <button
                           type="button"
                           className="primary-button"
-                          disabled={diagnosingId === item.id}
+                          disabled={Boolean(diagnosingId || applyingId)}
                           onClick={() => handleDiagnose(item.id)}
                         >
                           <Sparkles size={14} />{diagnosingId === item.id ? "Diagnosing…" : "Diagnose & Propose Fix"}
@@ -794,7 +796,7 @@ export default function PersonalPanel({
                             <button
                               type="button"
                               className="primary-button"
-                              disabled={applyingId === item.id}
+                              disabled={Boolean(diagnosingId || applyingId)}
                               onClick={() => handleApply(item.id)}
                             >
                               <Wrench size={14} />{applyingId === item.id ? "Applying fix…" : "Approve & Apply Fix"}

@@ -625,3 +625,22 @@
 .template-custom-badge{background:#effaf3;border-color:#bce4ce;color:#27744d}
 :root[data-theme="dark"] .template-custom-badge{background:#1c352d;border-color:#315c49;color:#a8e5c2}
 :root[data-theme="coffee"] .template-custom-badge,:root[data-theme="olive"] .template-custom-badge,:root[data-theme="orange"] .template-custom-badge{background:var(--theme-accent-soft);border-color:var(--theme-border);color:var(--theme-highlight)}
+
+/* Olive theme surface fixes: keep dark-theme components readable. */
+:root[data-theme="olive"] .workflow-editor{background:var(--theme-surface);border-color:var(--theme-border);box-shadow:none;color:var(--theme-text)}
+:root[data-theme="olive"] .editor-actions{border-color:var(--theme-border)}
+:root[data-theme="olive"] .add-action-button{background:var(--theme-raised);border-color:var(--theme-border);color:var(--theme-text)}
+:root[data-theme="olive"] .add-action-button:hover{background:var(--theme-accent-soft);border-color:var(--theme-accent)}
+:root[data-theme="olive"] .row-actions{background:var(--theme-surface)}
+:root[data-theme="olive"] .row-action{border-color:var(--theme-border);background:var(--theme-accent-soft);color:var(--theme-text)}
+:root[data-theme="olive"] .row-action:hover{border-color:var(--theme-accent);background:var(--theme-raised);color:var(--theme-text)}
+:root[data-theme="olive"] .row-action.delete-action{border-color:#6d3e45;background:#3b2429;color:#ffb3ba}
+:root[data-theme="olive"] .row-action.delete-action:hover{border-color:#84515d;background:#4b2b37;color:#ffd5d8}
+:root[data-theme="olive"] .secondary-button{background:var(--theme-raised);border-color:var(--theme-border);color:var(--theme-text)}
+:root[data-theme="olive"] .secondary-button:hover{background:var(--theme-accent-soft);border-color:var(--theme-accent)}
+:root[data-theme="olive"] .icon-button{background:var(--theme-raised);border-color:var(--theme-border);color:var(--theme-muted)}
+:root[data-theme="olive"] .icon-button:hover{background:var(--theme-accent-soft);color:var(--theme-text)}
+:root[data-theme="olive"] .auth-brand{color:var(--theme-text)}
+:root[data-theme="olive"] .partner-invite-form{background:var(--theme-surface);border-color:var(--theme-border);color:var(--theme-text)}
+:root[data-theme="olive"] .danger-button,:root[data-theme="olive"] .primary-button.danger-button{background:#b8535f;color:#fff}
+:root[data-theme="olive"] .danger-button:hover,:root[data-theme="olive"] .primary-button.danger-button:hover{background:#c6606c}

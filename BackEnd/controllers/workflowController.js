@@ -16,6 +16,12 @@ function isValidId(id) {
   return mongoose.isValidObjectId(id);
 }
 
+const PERSONAL_REFERENCE_PATTERN = /\{\{\s*(?:cred|var|table|value)\./i;
+
+function hasPersonalDataReferences(actions) {
+  return (Array.isArray(actions) ? actions : []).some((action) => PERSONAL_REFERENCE_PATTERN.test(JSON.stringify(action ?? {})));
+}
+
 function hideMemberWorkflowDetails(workflow) {
   const data = workflow.toObject ? workflow.toObject() : workflow;
   data.actions = (data.actions || []).map((action) => ({ _id: action._id, type: action.type }));
@@ -43,7 +49,7 @@ function hideMemberWorkflowDetails(workflow) {
 function sanitizeVisualGraph(rawGraph) {
   if (!rawGraph || typeof rawGraph !== "object") return { nodes: [], edges: [] };
   const nodes = Array.isArray(rawGraph.nodes)
-    ? rawGraph.nodes.map((node) => ({
+    ? rawGraph.nodes.filter((node) => node && typeof node === "object").map((node) => ({
       id: String(node.id || "").slice(0, 80),
       type: String(node.type || "default").slice(0, 40),
       position: {
@@ -54,7 +60,7 @@ function sanitizeVisualGraph(rawGraph) {
     })).filter((node) => node.id)
     : [];
   const edges = Array.isArray(rawGraph.edges)
-    ? rawGraph.edges.map((edge) => ({
+    ? rawGraph.edges.filter((edge) => edge && typeof edge === "object").map((edge) => ({
       id: String(edge.id || "").slice(0, 120),
       source: String(edge.source || "").slice(0, 80),
       target: String(edge.target || "").slice(0, 80),
@@ -103,7 +109,8 @@ function validateLinearVisualGraph(graph) {
   }
 }
 
-function getWorkflowInput(body) {
+function getWorkflowInput(rawBody) {
+  const body = rawBody && typeof rawBody === "object" ? rawBody : {};
   const triggerAt = body.triggerAt || null;
   const recurrence = body.recurrence || "once";
   const timeZone = body.timeZone || "UTC";
@@ -113,7 +120,7 @@ function getWorkflowInput(body) {
   const category = typeof body.category === "string" ? body.category.trim() : "General";
   const rawTags = Array.isArray(body.tags) ? body.tags : typeof body.tags === "string" ? body.tags.split(",") : [];
   const tags = [...new Set(rawTags.map((tag) => String(tag).trim().toLowerCase()).filter(Boolean))];
-  const legacyEmail = (body.notificationEmail || "").trim();
+  const legacyEmail = String(body.notificationEmail || "").trim();
 
   if (!category || category.length > 50) {
     const error = new Error("Enter a category between 1 and 50 characters.");
@@ -146,49 +153,53 @@ function getWorkflowInput(body) {
     ? Number(new Intl.DateTimeFormat("en-US", { timeZone, day: "2-digit" }).format(new Date(triggerAt)))
     : null;
 
-  const actions = Array.isArray(body.actions) ? body.actions.map((action) => ({
-    type: action.type,
-    recipientEmail: (action.recipientEmail || "").trim(),
-    recipientPhone: (action.recipientPhone || "").trim(),
-    subject: (action.subject || "").trim(),
-    message: (action.message || "").trim(),
-    forceSend: Boolean(action.forceSend),
-    aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
-    aiPrompt: (action.aiPrompt || "").trim(),
-    aiInput: (action.aiInput || "").trim(),
-    agentModel: String(action.agentModel || "").trim().slice(0, 120),
-    agentInstructions: String(action.agentInstructions || "").trim().slice(0, 4000),
-    agentInput: String(action.agentInput || "").trim().slice(0, 15000),
-    agentTools: Array.isArray(action.agentTools)
-      ? [...new Set(action.agentTools.map((tool) => String(tool).trim()).filter((tool) => AGENT_TOOL_NAMES.includes(tool)))]
-      : [],
-    agentMemoryMode: action.agentMemoryMode === "buffer" ? "buffer" : "none",
-    agentMemoryKey: String(action.agentMemoryKey || "").trim().slice(0, 200),
-    agentMemoryWindow: Math.min(Math.max(Number.parseInt(action.agentMemoryWindow, 10) || 10, 2), 50),
-    agentOutputFormat: action.agentOutputFormat === "json" ? "json" : "text",
-    agentMaxTurns: Math.min(Math.max(Number.parseInt(action.agentMaxTurns, 10) || 5, 1), 10),
-    httpMethod: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "POST").toUpperCase())
-      ? String(action.httpMethod || "POST").toUpperCase()
-      : "POST",
-    httpUrl: (action.httpUrl || "").trim(),
-    httpHeaders: (action.httpHeaders || "").trim(),
-    httpBody: (action.httpBody || "").trim(),
-    conditionSource: ["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"].includes(action.conditionSource)
-      ? action.conditionSource
-      : "last_output",
-    conditionOperator: ["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator)
-      ? action.conditionOperator
-      : "contains",
-    conditionValue: (action.conditionValue || "").trim(),
-    delaySeconds: Math.min(Math.max(Number(action.delaySeconds || 5), 1), 300),
-    tableSlug: (action.tableSlug || "").trim().toLowerCase(),
-    tableOperation: ["append", "append_many"].includes(action.tableOperation) ? action.tableOperation : "read",
-    tableRowData: (action.tableRowData || "").trim(),
-    valueOperation: ["set", "get", "delete"].includes(action.valueOperation) ? action.valueOperation : "set",
-    valueKey: String(action.valueKey || "").trim().toLowerCase(),
-    valueType: ["text", "number", "boolean", "json"].includes(action.valueType) ? action.valueType : "text",
-    valueData: String(action.valueData || "").trim(),
-  })) : [];
+  const actions = Array.isArray(body.actions) ? body.actions.map((rawAction) => {
+    const action = rawAction && typeof rawAction === "object" && !Array.isArray(rawAction) ? rawAction : {};
+    const parsedDelay = Number(action.delaySeconds || 5);
+    return {
+      type: action.type,
+      recipientEmail: String(action.recipientEmail || "").trim(),
+      recipientPhone: String(action.recipientPhone || "").trim(),
+      subject: String(action.subject || "").trim(),
+      message: String(action.message || "").trim(),
+      forceSend: action.forceSend === true,
+      aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
+      aiPrompt: String(action.aiPrompt || "").trim(),
+      aiInput: String(action.aiInput || "").trim(),
+      agentModel: String(action.agentModel || "").trim().slice(0, 120),
+      agentInstructions: String(action.agentInstructions || "").trim().slice(0, 4000),
+      agentInput: String(action.agentInput || "").trim().slice(0, 15000),
+      agentTools: Array.isArray(action.agentTools)
+        ? [...new Set(action.agentTools.map((tool) => String(tool).trim()).filter((tool) => AGENT_TOOL_NAMES.includes(tool)))]
+        : [],
+      agentMemoryMode: action.agentMemoryMode === "buffer" ? "buffer" : "none",
+      agentMemoryKey: String(action.agentMemoryKey || "").trim().slice(0, 200),
+      agentMemoryWindow: Math.min(Math.max(Number.parseInt(action.agentMemoryWindow, 10) || 10, 2), 50),
+      agentOutputFormat: action.agentOutputFormat === "json" ? "json" : "text",
+      agentMaxTurns: Math.min(Math.max(Number.parseInt(action.agentMaxTurns, 10) || 5, 1), 10),
+      httpMethod: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "GET").toUpperCase())
+        ? String(action.httpMethod || "GET").toUpperCase()
+        : "GET",
+      httpUrl: String(action.httpUrl || "").trim(),
+      httpHeaders: String(action.httpHeaders || "").trim(),
+      httpBody: String(action.httpBody || "").trim(),
+      conditionSource: ["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"].includes(action.conditionSource)
+        ? action.conditionSource
+        : "last_output",
+      conditionOperator: ["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator)
+        ? action.conditionOperator
+        : "contains",
+      conditionValue: String(action.conditionValue || "").trim(),
+      delaySeconds: Number.isFinite(parsedDelay) ? Math.min(Math.max(parsedDelay, 1), 300) : 5,
+      tableSlug: String(action.tableSlug || "").trim().toLowerCase(),
+      tableOperation: ["append", "append_many"].includes(action.tableOperation) ? action.tableOperation : "read",
+      tableRowData: String(action.tableRowData || "").trim(),
+      valueOperation: ["set", "get", "delete"].includes(action.valueOperation) ? action.valueOperation : "set",
+      valueKey: String(action.valueKey || "").trim().toLowerCase(),
+      valueType: ["text", "number", "boolean", "json"].includes(action.valueType) ? action.valueType : "text",
+      valueData: String(action.valueData || "").trim(),
+    };
+  }) : [];
 
   // Keep workflows created with the old email-reminder form working.
   if (actions.length === 0 && legacyEmail) {
@@ -210,7 +221,7 @@ function getWorkflowInput(body) {
       agentMemoryWindow: 10,
       agentOutputFormat: "text",
       agentMaxTurns: 5,
-      httpMethod: "POST",
+      httpMethod: "GET",
       httpUrl: "",
       httpHeaders: "",
       httpBody: "",
@@ -393,7 +404,7 @@ async function getWorkflows(req, res, next) {
     }
     res.json(workflows.map((workflow) => workflow._doc.accessRole === "member" ? hideMemberWorkflowDetails(workflow) : workflow));
   } catch (error) {
-    next(error);
+    res.status(500).json({ message: "Internal server error", error: error.message });
   }
 }
 
@@ -410,7 +421,7 @@ async function getWorkflow(req, res, next) {
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : access?.role;
     res.json(workflow._doc.accessRole === "member" ? hideMemberWorkflowDetails(workflow) : workflow);
   } catch (error) {
-    next(error);
+    res.status(500).json({ message: "Internal server error", error: error.message });
   }
 }
 
@@ -425,6 +436,9 @@ async function updateWorkflow(req, res, next) {
     const adminWorkspacePairs = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
     const existingWorkflow = await Workflow.findOne({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminWorkspacePairs] });
     if (!existingWorkflow) return res.status(404).json({ message: "Workflow not found." });
+    if (String(existingWorkflow.owner) !== String(req.user._id) && hasPersonalDataReferences(input.actions)) {
+      return res.status(403).json({ message: "Only the workspace owner can use personal credentials, variables, data tables, or stored values in a shared workflow." });
+    }
 
     const previousTriggerTime = existingWorkflow.triggerAt ? existingWorkflow.triggerAt.getTime() : null;
     const nextTriggerTime = input.triggerAt ? new Date(input.triggerAt).getTime() : null;
@@ -447,7 +461,7 @@ async function updateWorkflow(req, res, next) {
       agentMemoryWindow: action.agentMemoryWindow || 10,
       agentOutputFormat: action.agentOutputFormat || "text",
       agentMaxTurns: action.agentMaxTurns || 5,
-      httpMethod: action.httpMethod || "POST",
+      httpMethod: action.httpMethod || "GET",
       httpUrl: action.httpUrl || "",
       httpHeaders: action.httpHeaders || "",
       httpBody: action.httpBody || "",
@@ -518,7 +532,7 @@ async function deleteWorkflow(req, res, next) {
     await ExecutionHistory.updateMany({ workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" }, { $set: { status: "Cancelled", error: "The workflow was deleted before the companion opened this call." } });
     res.json({ message: "Workflow deleted successfully." });
   } catch (error) {
-    next(error);
+    res.status(500).json({ message: "Internal server error", error: error.message });
   }
 }
 
@@ -538,7 +552,9 @@ async function moveWorkflow(req, res, next) {
     await workflow.save();
     workflow._doc.accessRole = "owner";
     res.json(workflow);
-  } catch (error) { handleValidationError(error, res, next); }
+  } catch (error) {
+    res.status(500).json({ message: "Internal server error", error: error.message });
+  }
 }
 
 async function duplicateWorkflow(req, res, next) {
@@ -585,7 +601,7 @@ async function duplicateWorkflow(req, res, next) {
         agentMemoryWindow: action.agentMemoryWindow || 10,
         agentOutputFormat: action.agentOutputFormat || "text",
         agentMaxTurns: action.agentMaxTurns || 5,
-        httpMethod: action.httpMethod || "POST",
+        httpMethod: action.httpMethod || "GET",
         httpUrl: action.httpUrl || "",
         httpHeaders: action.httpHeaders || "",
         httpBody: action.httpBody || "",
@@ -605,7 +621,9 @@ async function duplicateWorkflow(req, res, next) {
     });
     copy._doc.accessRole = "owner";
     res.status(201).json(copy);
-  } catch (error) { handleValidationError(error, res, next); }
+  } catch (error) {
+    res.status(500).json({ message: "Internal server error", error: error.message });
+  }
 }
 
 async function regenerateWebhookToken(req, res, next) {
@@ -623,7 +641,7 @@ async function regenerateWebhookToken(req, res, next) {
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
     res.json(workflow);
   } catch (error) {
-    next(error);
+    res.status(500).json({ message: "Internal server error", error: error.message });
   }
 }
 
@@ -643,6 +661,7 @@ async function runWorkflowNow(req, res, next) {
       triggerType: "manual",
       runAt,
       triggerPayload: req.body?.payload ?? null,
+      blockPersonalData: String(workflow.owner) !== String(req.user._id),
     });
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
     const failedCount = results.filter((item) => item.status === "Failed").length;
@@ -651,7 +670,7 @@ async function runWorkflowNow(req, res, next) {
       : `Workflow "${workflow.name}" ran successfully.`;
     res.json({ message, workflow, results, summaryOutput });
   } catch (error) {
-    next(error);
+    res.status(500).json({ message: "Internal server error", error: error.message });
   }
 }
 
@@ -686,6 +705,7 @@ async function chatWithWorkflow(req, res, next) {
       triggerPayload: { message, sessionId },
       triggerMessage: message,
       triggerSessionId: sessionId,
+      blockPersonalData: String(workflow.owner) !== String(req.user._id),
     });
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
     const failedCount = results.filter((item) => item.status === "Failed").length;
@@ -699,7 +719,7 @@ async function chatWithWorkflow(req, res, next) {
       sessionId,
     });
   } catch (error) {
-    next(error);
+    res.status(500).json({ message: "Internal server error", error: error.message });
   }
 }
 
@@ -729,7 +749,9 @@ async function testWorkflowActionController(req, res, next) {
       const sharedOwners = await getSharedOwners(req.user._id);
       const workflow = await Workflow.findById(workflowId).select("owner workspace");
       if (workflow) {
-        dataOwnerId = workflow.owner;
+        // Testing a shared workflow must use the tester's own personal data,
+        // never the workflow owner's credentials, variables, or tables.
+        if (String(workflow.owner) === userKey) dataOwnerId = workflow.owner;
         resolvedWorkspaceId = workflow.workspace;
       }
       if (workflow && String(workflow.owner) !== String(req.user._id)) {
@@ -741,8 +763,8 @@ async function testWorkflowActionController(req, res, next) {
     }
     if (resolvedWorkspaceId) {
       const workspace = await Workspace.findById(resolvedWorkspaceId).select("owner");
-      if (workspace) dataOwnerId = workspace.owner;
-      if (workspace && String(workspace.owner) !== String(req.user._id)) {
+      if (workspace && String(workspace.owner) === userKey) dataOwnerId = workspace.owner;
+      if (workspace && String(workspace.owner) !== userKey) {
         const shared = (await getSharedOwners(req.user._id)).find(({ owner, workspaceIds }) => String(owner._id) === String(workspace.owner) && workspaceIds.includes(String(resolvedWorkspaceId)));
         if (!shared || shared.role !== "admin") return res.status(403).json({ message: "Members can view a workflow canvas but cannot test its steps." });
       }
@@ -840,7 +862,7 @@ async function markCallOpened(req, res, next) {
       { $set: { status: "Opened" } }, { new: true }
     );
     if (!entry) return res.status(404).json({ message: "Ready call was not found." });
-    const workflowQuery = ["manual", "chat"].includes(entry.triggerType)
+    const workflowQuery = ["manual", "chat", "webhook"].includes(entry.triggerType)
       ? { _id: entry.workflow, owner: req.user._id, "actions._id": entry.actionId }
       : {
         _id: entry.workflow, owner: req.user._id, triggerAt: entry.scheduledFor,
@@ -858,4 +880,6 @@ async function markCallOpened(req, res, next) {
   } catch (error) { next(error); }
 }
 
-module.exports = { createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened };
+module.exports = {
+  createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened, hasPersonalDataReferences,
+};

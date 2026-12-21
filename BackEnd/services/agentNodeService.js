@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const AgentMemory = require("../models/AgentMemory");
 const { getAiConfig, renderVariables } = require("./aiService");
 const { runHttpAction } = require("./httpActionService");
@@ -15,6 +16,8 @@ const AGENT_TOOL_NAMES = [
 const MAX_TOOL_RESULT_CHARS = 6000;
 const MAX_TRACE_ENTRIES = 60;
 const MEMORY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const AGENT_REQUEST_TIMEOUT_MS = 60000;
+const MUTATING_TOOLS = new Set(["table_append", "value_set", "value_delete"]);
 
 function toolDefinitionsFor(names) {
   const definitions = {
@@ -111,15 +114,15 @@ function safeToolContext(context = {}) {
     workflowName: context.workflowName || "",
     variables: {},
     credentials: {},
-    tables: context.tables || {},
-    values: context.values || {},
+    tables: {},
+    values: {},
   };
 }
 
-async function executeTool(name, args, { ownerId, workspaceId, context }) {
+async function executeTool(name, args, { ownerId, workspaceId, context, selectedTools = [], testMode = false }) {
   const startedAt = Date.now();
   try {
-    if (!AGENT_TOOL_NAMES.includes(name)) {
+    if (!AGENT_TOOL_NAMES.includes(name) || !selectedTools.includes(name)) {
       throw new Error(`Tool "${name}" is not allowed for this Agent step.`);
     }
 
@@ -127,6 +130,9 @@ async function executeTool(name, args, { ownerId, workspaceId, context }) {
       const method = String(args.method || "GET").toUpperCase();
       if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(method)) {
         throw new Error("Use a supported HTTP method (GET, POST, PUT, PATCH, or DELETE).");
+      }
+      if (testMode && method !== "GET") {
+        throw new Error("Only GET requests are allowed while testing an Agent step.");
       }
       const url = String(args.url || "").trim();
       if (!url) throw new Error("An HTTP URL is required.");
@@ -147,6 +153,10 @@ async function executeTool(name, args, { ownerId, workspaceId, context }) {
       }, safeToolContext(context));
       const output = `HTTP ${response.status}\n${response.body || "(empty response body)"}`;
       return { ok: true, result: output.slice(0, MAX_TOOL_RESULT_CHARS), durationMs: Date.now() - startedAt };
+    }
+
+    if (testMode && MUTATING_TOOLS.has(name)) {
+      throw new Error(`Tool "${name}" cannot modify data while testing an Agent step.`);
     }
 
     if (!ownerId) throw new Error("A workspace owner is required to use this tool.");
@@ -243,7 +253,7 @@ function parseJsonOutput(raw) {
   }
 }
 
-async function runAgentAction(action, context = {}, { ownerId, workspaceId, workflowId = null, persistMemory = true } = {}) {
+async function runAgentAction(action, context = {}, { ownerId, workspaceId, workflowId = null, persistMemory = true, testMode = false } = {}) {
   const { apiKey, baseURL, model: defaultModel } = getAiConfig();
   const model = String(action.agentModel || "").trim() || defaultModel;
 
@@ -318,6 +328,7 @@ async function runAgentAction(action, context = {}, { ownerId, workspaceId, work
         max_tokens: 1400,
         ...(toolDefs.length ? { tools: toolDefs, tool_choice: "auto" } : {}),
       }),
+      signal: AbortSignal.timeout(AGENT_REQUEST_TIMEOUT_MS),
     });
 
     const payload = await response.json().catch(() => ({}));
@@ -343,27 +354,29 @@ async function runAgentAction(action, context = {}, { ownerId, workspaceId, work
       throw new Error("The AI model requested too many tools in a single turn.");
     }
 
+    const normalizedCalls = toolCalls.map((call) => ({
+      id: call.id || `call-${crypto.randomUUID()}`,
+      name: call.function?.name || "",
+      arguments: typeof call.function?.arguments === "string"
+        ? call.function.arguments
+        : JSON.stringify(call.function?.arguments || {}),
+    }));
     messages.push({
       role: "assistant",
       content: assistantMessage.content || "",
-      tool_calls: toolCalls.map((call) => ({
-        id: call.id || `call-${trace.length + 1}`,
+      tool_calls: normalizedCalls.map((call) => ({
+        id: call.id,
         type: "function",
-        function: {
-          name: call.function?.name || "",
-          arguments: typeof call.function?.arguments === "string"
-            ? call.function.arguments
-            : JSON.stringify(call.function?.arguments || {}),
-        },
+        function: { name: call.name, arguments: call.arguments },
       })),
     });
 
-    for (const call of toolCalls) {
-      const toolName = call.function?.name || "";
+    for (const call of normalizedCalls) {
+      const toolName = call.name;
       let args = {};
       let parseError = "";
       try {
-        const rawArgs = call.function?.arguments;
+        const rawArgs = call.arguments;
         args = rawArgs ? (typeof rawArgs === "string" ? JSON.parse(rawArgs) : rawArgs) : {};
         if (!args || typeof args !== "object" || Array.isArray(args)) {
           throw new Error("Tool arguments must be a JSON object.");
@@ -375,7 +388,7 @@ async function runAgentAction(action, context = {}, { ownerId, workspaceId, work
 
       const outcome = parseError
         ? { ok: false, result: parseError, error: parseError, durationMs: 0 }
-        : await executeTool(toolName, args, { ownerId, workspaceId, context });
+        : await executeTool(toolName, args, { ownerId, workspaceId, context, selectedTools, testMode });
 
       if (trace.length < MAX_TRACE_ENTRIES) {
         trace.push({
@@ -389,7 +402,7 @@ async function runAgentAction(action, context = {}, { ownerId, workspaceId, work
       }
       messages.push({
         role: "tool",
-        tool_call_id: call.id || `call-${trace.length}`,
+        tool_call_id: call.id,
         content: String(outcome.result || "").slice(0, MAX_TOOL_RESULT_CHARS),
       });
     }

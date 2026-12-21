@@ -69,10 +69,16 @@ async function checkDueWorkflowReminders() {
       status: "Active",
       triggerAt: { $lte: new Date() },
       $or: [
-        { "actions.0": { $exists: true } },
-        { notificationEmail: { $ne: "" }, emailSentAt: null },
-        { recurrence: { $in: ["daily", "weekly", "monthly"] } },
+        { triggerMode: "schedule" },
+        { triggerMode: { $exists: false } },
       ],
+      $and: [{
+        $or: [
+          { "actions.0": { $exists: true } },
+          { notificationEmail: { $ne: "" }, emailSentAt: null },
+          { recurrence: { $in: ["daily", "weekly", "monthly"] } },
+        ],
+      }],
     });
 
     for (const workflow of dueWorkflows) {
@@ -84,7 +90,7 @@ async function checkDueWorkflowReminders() {
         await processWorkflow(workflow);
       } catch (error) {
         if (error.code === "WORKFLOW_ALREADY_RUNNING") continue;
-        throw error;
+        console.error(`Could not run scheduled workflow "${workflow.name}": ${error.message}`);
       }
     }
   } catch (error) {

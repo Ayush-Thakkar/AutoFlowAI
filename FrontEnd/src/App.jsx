@@ -47,9 +47,20 @@ const api = axios.create({
   baseURL: apiBaseUrl,
   withCredentials: true,
 });
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    const url = String(error?.config?.url || "");
+    if (error?.response?.status === 401 && !/\/auth\/(login|signup)$/.test(url)) {
+      window.dispatchEvent(new CustomEvent("autoflow:unauthorized"));
+    }
+    return Promise.reject(error);
+  }
+);
 
 const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerMode: "manual", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [], visualGraph: { nodes: [], edges: [] } };
+const INITIAL_ASSISTANT_MESSAGES = [{ role: "assistant", content: "Hi! I can answer any question and manage your workflows, steps, variables, data tables, or autofixes immediately. What would you like to do?" }];
 const THEME_OPTIONS = [
   { id: "light", name: "Light", note: "Clean and bright", colors: ["#ffffff", "#f0efff", "#6558d0"] },
   { id: "dark", name: "Dark", note: "Cool charcoal", colors: ["#11151d", "#252c38", "#8c80f0"] },
@@ -182,7 +193,7 @@ function App() {
   const [tables, setTables] = useState([]);
   const [autofixCandidates, setAutofixCandidates] = useState([]);
   const [inlineExecHistory, setInlineExecHistory] = useState([]);
-  const [assistantMessages, setAssistantMessages] = useState([{ role: "assistant", content: "Hi! I can answer any question and manage your workflows, steps, variables, data tables, or autofixes immediately. What would you like to do?" }]);
+  const [assistantMessages, setAssistantMessages] = useState(INITIAL_ASSISTANT_MESSAGES);
   const [assistantInput, setAssistantInput] = useState("");
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
@@ -222,6 +233,21 @@ function App() {
   const [copiedOutput, setCopiedOutput] = useState(false);
   const [saving, setSaving] = useState(false);
   const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") || "light");
+  const workflowLoadRef = useRef(0);
+  const templateLoadRef = useRef(0);
+  const personalTabLoadRef = useRef(0);
+  const partnersLoadRef = useRef(0);
+  const historyLoadRef = useRef(0);
+  const sessionGenerationRef = useRef(0);
+  const webhookBusyRef = useRef(false);
+  const deletingWorkflowRef = useRef(false);
+  const authSavingRef = useRef(false);
+  const workspaceSavingRef = useRef(false);
+  const workspaceActionSavingRef = useRef(false);
+  const partnerLoadingRef = useRef(false);
+  const savingRef = useRef(false);
+  const profileSavingRef = useRef(false);
+  const passwordSavingRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -241,6 +267,8 @@ function App() {
   }, [user]);
 
   async function loadWorkflows(workspaceId = activeWorkspace?.id) {
+    const requestId = ++workflowLoadRef.current;
+    const generation = sessionGenerationRef.current;
     if (!workspaceId) {
       setWorkflows([]);
       setLoading(false);
@@ -250,23 +278,21 @@ function App() {
     setError("");
     try {
       const { data } = await api.get("/workflows", { params: { workspaceId } });
-      setWorkflows(data);
+      if (requestId === workflowLoadRef.current && generation === sessionGenerationRef.current) setWorkflows(data);
     } catch (requestError) {
-      if (requestError.response?.status === 401) {
-        setUser(null);
-        setAuthMode("login");
-        setWorkflows([]);
-      }
+      if (requestId !== workflowLoadRef.current || generation !== sessionGenerationRef.current) return;
       setError(friendlyError(requestError));
     } finally {
-      setLoading(false);
+      if (requestId === workflowLoadRef.current) setLoading(false);
     }
   }
 
   async function loadWorkspaces(preferredId = localStorage.getItem("autoflow-workspace")) {
+    const generation = sessionGenerationRef.current;
     setError("");
     try {
       const { data } = await api.get("/workspaces");
+      if (generation !== sessionGenerationRef.current) return null;
       const available = data.workspaces || [];
       setWorkspaces(available);
       setOwnedWorkspaceCount(data.ownedCount || 0);
@@ -278,6 +304,8 @@ function App() {
       setActiveWorkspace(selected);
       if (selected) {
         localStorage.setItem("autoflow-workspace", selected.id);
+        setWorkflows([]);
+        setCustomTemplates([]);
         await loadWorkflows(selected.id);
         await loadTemplates(selected.id);
       } else {
@@ -287,16 +315,23 @@ function App() {
       }
       return selected;
     } catch (requestError) {
-      setError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setError(friendlyError(requestError));
       return null;
     }
   }
 
   async function selectWorkspace(workspace) {
+    sessionGenerationRef.current += 1;
     setWorkspaceMenuOpen(false);
     setActiveWorkspace(workspace);
     localStorage.setItem("autoflow-workspace", workspace.id);
     setActivePage("workflows");
+    setWorkflows([]);
+    setCustomTemplates([]);
+    setEditing(null);
+    setNodeTestDialog(null);
+    setHistoryWorkflow(null);
+    setRunResult(null);
     setAssistantMessages([{ role: "assistant", content: "Hi! I can help you check your workflows or prepare a paused draft. What would you like to do?" }]);
     setEditing(null);
     setTemplateMode(false);
@@ -312,6 +347,8 @@ function App() {
 
   async function createWorkspace(event) {
     event.preventDefault();
+    if (workspaceSavingRef.current) return;
+    workspaceSavingRef.current = true;
     setWorkspaceSaving(true);
     setWorkspaceError("");
     try {
@@ -322,7 +359,10 @@ function App() {
       await loadWorkspaces(data.workspace.id);
     } catch (requestError) {
       setWorkspaceError(friendlyError(requestError));
-    } finally { setWorkspaceSaving(false); }
+    } finally {
+      workspaceSavingRef.current = false;
+      setWorkspaceSaving(false);
+    }
   }
 
   function openWorkspaceManager() {
@@ -335,7 +375,8 @@ function App() {
 
   async function renameWorkspace(workspace) {
     const name = (workspaceNames[workspace.id] || "").trim();
-    if (!name || name === workspace.name) return;
+    if (!name || name === workspace.name || workspaceActionSavingRef.current) return;
+    workspaceActionSavingRef.current = true;
     setWorkspaceActionSaving(true);
     setWorkspaceError("");
     setWorkspaceMessage("");
@@ -345,7 +386,10 @@ function App() {
       setWorkspaceMessage(`Renamed workspace to “${name}”.`);
       await loadWorkspaces(activeWorkspace?.id);
     } catch (requestError) { setWorkspaceError(friendlyError(requestError)); }
-    finally { setWorkspaceActionSaving(false); }
+    finally {
+      workspaceActionSavingRef.current = false;
+      setWorkspaceActionSaving(false);
+    }
   }
 
   function requestWorkspaceDelete(workspace) {
@@ -356,7 +400,8 @@ function App() {
   }
 
   async function confirmWorkspaceDelete() {
-    if (!workspacePendingDelete) return;
+    if (!workspacePendingDelete || workspaceActionSavingRef.current) return;
+    workspaceActionSavingRef.current = true;
     setWorkspaceActionSaving(true);
     setWorkspaceError("");
     try {
@@ -368,7 +413,10 @@ function App() {
       setWorkspaceNames((current) => { const next = { ...current }; delete next[deletedId]; return next; });
       await loadWorkspaces(activeWorkspace?.id === deletedId ? destinationId : activeWorkspace?.id);
     } catch (requestError) { setWorkspaceError(friendlyError(requestError)); }
-    finally { setWorkspaceActionSaving(false); }
+    finally {
+      workspaceActionSavingRef.current = false;
+      setWorkspaceActionSaving(false);
+    }
   }
 
   function openMoveWorkflow(workflow) {
@@ -380,7 +428,8 @@ function App() {
   }
 
   async function moveWorkflow() {
-    if (!workflowToMove || !moveTargetId) return;
+    if (!workflowToMove || !moveTargetId || workspaceActionSavingRef.current) return;
+    workspaceActionSavingRef.current = true;
     setWorkspaceActionSaving(true);
     setError("");
     try {
@@ -388,72 +437,78 @@ function App() {
       setWorkflows((items) => items.filter((item) => item._id !== workflowToMove._id));
       setWorkflowToMove(null);
     } catch (requestError) { setError(friendlyError(requestError)); }
-    finally { setWorkspaceActionSaving(false); }
+    finally {
+      workspaceActionSavingRef.current = false;
+      setWorkspaceActionSaving(false);
+    }
   }
 
   async function loadTemplates(workspaceId = activeWorkspace?.id) {
+    const requestId = ++templateLoadRef.current;
+    const generation = sessionGenerationRef.current;
     if (!workspaceId) {
       setCustomTemplates([]);
       return;
     }
     try {
       const { data } = await api.get("/templates", { params: { workspaceId } });
-      setCustomTemplates(Array.isArray(data) ? data : []);
+      if (requestId === templateLoadRef.current && generation === sessionGenerationRef.current) setCustomTemplates(Array.isArray(data) ? data : []);
     } catch {
       // Keep the built-in templates available if custom templates cannot load.
     }
   }
 
   async function loadPersonalContextData() {
-    try {
-      const [credsRes, varsRes, tablesRes, autofixRes] = await Promise.all([
-        api.get("/personal/credentials"),
-        api.get("/personal/variables"),
-        api.get("/personal/tables"),
-        api.get("/personal/autofix"),
-      ]);
-      setCredentialsData(credsRes.data || { capabilities: [], credentials: [] });
-      setVariables(varsRes.data || []);
-      setTables(tablesRes.data || []);
-      setAutofixCandidates(autofixRes.data || []);
-    } catch {
-      // Keep UI resilient if personal preload fails transiently.
-    }
+    const generation = sessionGenerationRef.current;
+    const [credsRes, varsRes, tablesRes, autofixRes] = await Promise.allSettled([
+      api.get("/personal/credentials"),
+      api.get("/personal/variables"),
+      api.get("/personal/tables"),
+      api.get("/personal/autofix"),
+    ]);
+    if (generation !== sessionGenerationRef.current) return;
+    if (credsRes.status === "fulfilled") setCredentialsData(credsRes.value.data || { capabilities: [], credentials: [] });
+    if (varsRes.status === "fulfilled") setVariables(varsRes.value.data || []);
+    if (tablesRes.status === "fulfilled") setTables(tablesRes.value.data || []);
+    if (autofixRes.status === "fulfilled") setAutofixCandidates(autofixRes.value.data || []);
   }
 
   async function refreshAutofixCandidates() {
+    const generation = sessionGenerationRef.current;
     try {
       const { data } = await api.get("/personal/autofix");
-      setAutofixCandidates(data || []);
+      if (generation === sessionGenerationRef.current) setAutofixCandidates(data || []);
     } catch {
       // Autofix badge can refresh again on the next personal tab load.
     }
   }
 
   async function loadPersonalTab(tab = personalTab) {
+    const requestId = ++personalTabLoadRef.current;
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       if (tab === "credentials") {
         const { data } = await api.get("/personal/credentials");
-        setCredentialsData(data || { capabilities: [], credentials: [] });
+        if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setCredentialsData(data || { capabilities: [], credentials: [] });
       } else if (tab === "executions") {
         const { data } = await api.get("/personal/executions");
-        setNodeExecutions(data || []);
+        if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setNodeExecutions(data || []);
       } else if (tab === "variables") {
         const { data } = await api.get("/personal/variables");
-        setVariables(data || []);
+        if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setVariables(data || []);
       } else if (tab === "tables") {
         const { data } = await api.get("/personal/tables");
-        setTables(data || []);
+        if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setTables(data || []);
       } else if (tab === "autofix") {
         const { data } = await api.get("/personal/autofix");
-        setAutofixCandidates(data || []);
+        if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setAutofixCandidates(data || []);
       }
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
     } finally {
-      setPersonalBusy(false);
+      if (requestId === personalTabLoadRef.current) setPersonalBusy(false);
     }
   }
 
@@ -627,13 +682,14 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const generation = sessionGenerationRef.current;
     api.get("/auth/me")
       .then(async ({ data: session }) => {
         if (!cancelled) {
           setUser(session.user);
           setAuthMode("login");
           await loadWorkspacesRef.current();
-          if (!cancelled) {
+          if (!cancelled && generation === sessionGenerationRef.current) {
             await loadIncomingInvitations();
             await loadPersonalContextData();
           }
@@ -689,12 +745,14 @@ function App() {
 
   async function submitAuth(event) {
     event.preventDefault();
+    if (authSavingRef.current) return;
     setError("");
     if (authMode === "signup" && authForm.password !== authForm.confirmPassword) {
       setError("The passwords do not match.");
       return;
     }
 
+    authSavingRef.current = true;
     setAuthSaving(true);
     try {
       const endpoint = authMode === "signup" ? "/auth/signup" : "/auth/login";
@@ -706,7 +764,7 @@ function App() {
       setUser(data.user);
       setAppEntered(true);
       setActivePage("workflows");
-      setAssistantMessages([{ role: "assistant", content: "Hi! I can help you check your workflows or prepare a paused draft. What would you like to do?" }]);
+      setAssistantMessages(INITIAL_ASSISTANT_MESSAGES);
       setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
       setAuthMode("login");
       await loadWorkspaces();
@@ -720,9 +778,123 @@ function App() {
       }
       setError(friendlyError(requestError));
     } finally {
+      authSavingRef.current = false;
       setAuthSaving(false);
     }
   }
+
+  function resetSessionState() {
+    sessionGenerationRef.current += 1;
+    webhookBusyRef.current = false;
+    deletingWorkflowRef.current = false;
+    authSavingRef.current = false;
+    workspaceSavingRef.current = false;
+    workspaceActionSavingRef.current = false;
+    partnerLoadingRef.current = false;
+    savingRef.current = false;
+    profileSavingRef.current = false;
+    passwordSavingRef.current = false;
+    setWorkflows([]);
+    setWorkspaces([]);
+    setActiveWorkspace(null);
+    setOwnedWorkspaceCount(0);
+    setMaxWorkspaces(2);
+    setWorkspaceMenuOpen(false);
+    setWorkspaceDialogOpen(false);
+    setWorkspaceName("");
+    setWorkspaceSaving(false);
+    setAuthSaving(false);
+    setWorkspaceError("");
+    setWorkspaceMessage("");
+    setWorkspaceManagerOpen(false);
+    setWorkspaceNames({});
+    setWorkspacePendingDelete(null);
+    setWorkspaceDeleteTarget("");
+    setWorkflowPendingDelete(null);
+    setWorkflowToMove(null);
+    setCustomTemplates([]);
+    setTemplateMode(false);
+    setTemplatesMessage("");
+    setWorkflowForTemplate(null);
+    setWorkflowTemplateBusy(false);
+    setWorkflowTemplateMessage("");
+    setHistoryWorkflow(null);
+    setHistoryItems([]);
+    setHistoryLoading(false);
+    setMoveTargetId("");
+    setWorkspaceActionSaving(false);
+    setSearch("");
+    setStatusFilter("all");
+    setCategoryFilter("all");
+    setActivePage("workflows");
+    setBuilderTab("editor");
+    setPersonalTab("credentials");
+    setPersonalBusy(false);
+    setPersonalError("");
+    setPersonalMessage("");
+    setCredentialsData({ capabilities: [], credentials: [] });
+    setNodeExecutions([]);
+    setVariables([]);
+    setTables([]);
+    setAutofixCandidates([]);
+    setInlineExecHistory([]);
+    setAssistantMessages(INITIAL_ASSISTANT_MESSAGES);
+    setAssistantInput("");
+    setAssistantBusy(false);
+    setProfileMenuOpen(false);
+    setAccountDialog("");
+    setSettingsSection("Profile");
+    setSettingsMessage("");
+    setSettingsError("");
+    setProfileForm({ name: "" });
+    setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+    setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
+    setPartners([]);
+    setPendingInvites([]);
+    setAccessAccounts([]);
+    setAccessOwnerId("");
+    setAccessWorkspaceId("");
+    setAccessWorkspaces([]);
+    setPartnerForm({ email: "", role: "member" });
+    setPartnerLoading(false);
+    setIncomingInvitations([]);
+    setBlockedInvitations([]);
+    setInvitationLoading(false);
+    setEditing(null);
+    setReadOnlyWorkflow(false);
+    setForm(emptyForm);
+    setBuilderMode("visual");
+    setCanvasNodes([]);
+    setCanvasEdges([]);
+    setSelectedNodeId("trigger");
+    setRunningWorkflowId(null);
+    setRunResult(null);
+    setNodeTestDialog(null);
+    setChatWorkflow(null);
+    setChatSessionId("");
+    setChatMessages([]);
+    setChatInput("");
+    setChatBusy(false);
+    setChatError("");
+    setCopiedOutput(false);
+    setSaving(false);
+    setError("");
+    setAppEntered(false);
+    localStorage.removeItem("autoflow-workspace");
+  }
+
+  const resetSessionRef = useRef(resetSessionState);
+  resetSessionRef.current = resetSessionState;
+  useEffect(() => {
+    function handleUnauthorized() {
+      setUser(null);
+      setAuthMode("login");
+      setPublicView("landing");
+      resetSessionRef.current();
+    }
+    window.addEventListener("autoflow:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("autoflow:unauthorized", handleUnauthorized);
+  }, []);
 
   async function signOut() {
     try {
@@ -731,29 +903,10 @@ function App() {
       // Proceed with local sign-out even if the session was already cleared.
     } finally {
       setUser(null);
-      setAppEntered(false);
-      setAssistantMessages([{ role: "assistant", content: "Hi! I can answer any question and manage your workflows, steps, variables, data tables, or autofixes immediately. What would you like to do?" }]);
-      setWorkflows([]);
-      setWorkspaces([]);
-      setActiveWorkspace(null);
-      localStorage.removeItem("autoflow-workspace");
-      setIncomingInvitations([]);
-      setForm(emptyForm);
-      setEditing(null);
-      setReadOnlyWorkflow(false);
-      setTemplateMode(false);
-      setCustomTemplates([]);
-      setTemplatesMessage("");
-      setWorkflowForTemplate(null);
-      setWorkflowTemplateMessage("");
-      setWorkflowTemplateBusy(false);
-      setActivePage("workflows");
+      resetSessionState();
       setAuthMode("login");
       setPublicView("landing");
       setAuthForm({ name: "", email: "", password: "", confirmPassword: "" });
-      setProfileMenuOpen(false);
-      setAccountDialog("");
-      setError("");
     }
   }
 
@@ -767,6 +920,12 @@ function App() {
       setProfileForm({ name: user?.name || "" });
       setAccessOwnerId(user?.id || "");
       setAccessWorkspaceId("");
+      setPartners([]);
+      setPendingInvites([]);
+      setAccessAccounts([]);
+      setAccessWorkspaces([]);
+      setIncomingInvitations([]);
+      setBlockedInvitations([]);
       loadPartners(user?.id || "", "");
       loadIncomingInvitations();
     }
@@ -778,18 +937,24 @@ function App() {
   }
 
   async function loadPartners(ownerId = accessOwnerId || user?.id, workspaceId = accessWorkspaceId) {
+    const requestId = ++partnersLoadRef.current;
+    const generation = sessionGenerationRef.current;
     try {
       const params = { ...(ownerId ? { ownerId } : {}), ...(workspaceId ? { workspaceId } : {}) };
       const { data } = await api.get("/auth/partners", { params });
+      if (requestId !== partnersLoadRef.current || generation !== sessionGenerationRef.current) return;
       setPartners(data.partners || []);
       setPendingInvites(data.pending || []);
       setAccessAccounts(data.accessAccounts || []);
       setAccessWorkspaces(data.workspaces || []);
       if (data.workspaceId && data.workspaceId !== accessWorkspaceId) setAccessWorkspaceId(data.workspaceId);
-    } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+    } catch (requestError) {
+      if (requestId === partnersLoadRef.current && generation === sessionGenerationRef.current) setSettingsError(friendlyError(requestError));
+    }
   }
 
   async function loadIncomingInvitations() {
+    const generation = sessionGenerationRef.current;
     setInvitationLoading(true);
     setSettingsError("");
     try {
@@ -797,13 +962,16 @@ function App() {
         api.get("/auth/invitations"),
         api.get("/auth/invitations/blocked"),
       ]);
+      if (generation !== sessionGenerationRef.current) return [];
       setIncomingInvitations(incoming.data);
       setBlockedInvitations(blocked.data);
       return incoming.data;
     } catch (requestError) {
-      setSettingsError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setSettingsError(friendlyError(requestError));
       return [];
-    } finally { setInvitationLoading(false); }
+    } finally {
+      if (generation === sessionGenerationRef.current) setInvitationLoading(false);
+    }
   }
 
   async function respondToInvitation(invitation, response) {
@@ -829,27 +997,35 @@ function App() {
 
   async function saveProfile(event) {
     event.preventDefault();
+    if (profileSavingRef.current) return;
+    profileSavingRef.current = true;
     try {
       const { data } = await api.patch("/auth/profile", profileForm);
       setUser((current) => ({ ...current, ...data.user }));
       setSettingsMessage("Profile updated.");
       setSettingsError("");
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+    finally { profileSavingRef.current = false; }
   }
 
   async function changePassword(event) {
     event.preventDefault();
+    if (passwordSavingRef.current) return;
     if (passwordForm.newPassword !== passwordForm.confirmPassword) return setSettingsError("The new passwords do not match.");
+    passwordSavingRef.current = true;
     try {
       const { data } = await api.patch("/auth/password", passwordForm);
       setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
       setSettingsMessage(data.message);
       setSettingsError("");
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
+    finally { passwordSavingRef.current = false; }
   }
 
   async function invitePartner(event) {
     event.preventDefault();
+    if (partnerLoadingRef.current) return;
+    partnerLoadingRef.current = true;
     setPartnerLoading(true);
     setSettingsError("");
     try {
@@ -858,7 +1034,10 @@ function App() {
       setPartnerForm({ email: "", role: "member" });
       await loadPartners();
     } catch (requestError) { setSettingsError(friendlyError(requestError)); }
-    finally { setPartnerLoading(false); }
+    finally {
+      partnerLoadingRef.current = false;
+      setPartnerLoading(false);
+    }
   }
 
   async function updatePartner(partner, role) {
@@ -1059,38 +1238,48 @@ function App() {
   }
 
   async function regenerateWebhook() {
-    if (!editing) return;
+    if (!editing || webhookBusyRef.current) return;
+    webhookBusyRef.current = true;
+    const workflowId = editing._id;
+    const generation = sessionGenerationRef.current;
     setError("");
     try {
-      const { data } = await api.post(`/workflows/${editing._id}/webhook/regenerate`);
-      setEditing(data);
+      const { data } = await api.post(`/workflows/${workflowId}/webhook/regenerate`);
+      if (generation !== sessionGenerationRef.current) return;
+      setEditing((current) => (current && current._id === data._id ? data : current));
       setWorkflows((items) => items.map((item) => item._id === data._id ? data : item));
     } catch (requestError) {
       setError(friendlyError(requestError));
+    } finally {
+      webhookBusyRef.current = false;
     }
   }
 
   async function duplicateWorkflow(workflow) {
     setError("");
+    const sourceWorkspaceId = activeWorkspace?.id || null;
     try {
-      const destination = activeWorkspace.isOwner ? activeWorkspace.id : workspaces.find((workspace) => workspace.isOwner)?.id;
+      const destination = activeWorkspace?.isOwner ? activeWorkspace.id : workspaces.find((workspace) => workspace.isOwner)?.id;
       if (!destination) throw new Error("Create a personal workspace before copying this workflow.");
       const { data } = await api.post(`/workflows/${workflow._id}/duplicate`, { workspaceId: destination });
-      if (destination === activeWorkspace.id) {
+      if (destination === sourceWorkspaceId) {
         setWorkflows((items) => [data, ...items]);
+        openEdit(data);
       } else {
         await loadWorkspaces(destination);
+        openEdit(data);
       }
-      openEdit(data);
     } catch (requestError) { setError(friendlyError(requestError)); }
   }
 
   async function runWorkflowNow(workflow) {
     if (runningWorkflowId) return;
+    const generation = sessionGenerationRef.current;
     setError("");
     setRunningWorkflowId(workflow._id);
     try {
       const { data } = await api.post(`/workflows/${workflow._id}/run`);
+      if (generation !== sessionGenerationRef.current) return;
       if (data.workflow) {
         setWorkflows((items) => items.map((item) => item._id === data.workflow._id ? data.workflow : item));
         if (editing?._id === data.workflow._id) setEditing(data.workflow);
@@ -1103,7 +1292,10 @@ function App() {
         summaryOutput: data.summaryOutput || "",
       });
       if (editing?._id === workflow._id) {
-        api.get(`/workflows/${workflow._id}/history`).then(({ data: hist }) => setInlineExecHistory(hist || [])).catch(() => {});
+        const historyId = ++historyLoadRef.current;
+        api.get(`/workflows/${workflow._id}/history`).then(({ data: hist }) => {
+          if (historyId === historyLoadRef.current && generation === sessionGenerationRef.current) setInlineExecHistory(hist || []);
+        }).catch(() => {});
       }
       loadPersonalContextData();
     } catch (requestError) {
@@ -1126,6 +1318,7 @@ function App() {
 
   async function executeNodeTest() {
     if (!nodeTestDialog || nodeTestDialog.busy) return;
+    const generation = sessionGenerationRef.current;
     setNodeTestDialog((current) => ({ ...current, busy: true, result: null, error: "" }));
     try {
       const { data } = await api.post("/workflows/test-action", {
@@ -1135,13 +1328,16 @@ function App() {
         workflowId: editing?._id || null,
         workspaceId: activeWorkspace?.id || null,
       });
-      setNodeTestDialog((current) => ({ ...current, busy: false, result: data }));
+      if (generation !== sessionGenerationRef.current) return;
+      setNodeTestDialog((current) => (current ? { ...current, busy: false, result: data } : current));
     } catch (requestError) {
-      setNodeTestDialog((current) => ({ ...current, busy: false, error: friendlyError(requestError) }));
+      if (generation !== sessionGenerationRef.current) return;
+      setNodeTestDialog((current) => (current ? { ...current, busy: false, error: friendlyError(requestError) } : current));
     }
   }
 
   function openWorkflowChat(workflow) {
+    sessionGenerationRef.current += 1;
     setChatWorkflow(workflow);
     setChatSessionId(crypto.randomUUID ? crypto.randomUUID() : `chat-${Date.now()}`);
     setChatMessages([]);
@@ -1153,6 +1349,7 @@ function App() {
     event?.preventDefault();
     const message = chatInput.trim();
     if (!message || chatBusy || !chatWorkflow) return;
+    const generation = sessionGenerationRef.current;
     setChatError("");
     setChatInput("");
     setChatMessages((items) => [...items, { role: "user", content: message }]);
@@ -1162,6 +1359,7 @@ function App() {
         message,
         sessionId: chatSessionId,
       });
+      if (generation !== sessionGenerationRef.current) return;
       const reply = data.reply
         || [...(data.results || [])].reverse().find((item) => item.output)?.output
         || "The workflow finished without a text reply.";
@@ -1172,25 +1370,34 @@ function App() {
         if (editing?._id === data.workflow._id) setEditing(data.workflow);
       }
     } catch (requestError) {
-      setChatError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setChatError(friendlyError(requestError));
     } finally {
-      setChatBusy(false);
+      if (generation === sessionGenerationRef.current) setChatBusy(false);
       refreshAutofixCandidates();
     }
   }
 
   async function openWorkflowHistory(workflow) {
+    const requestId = ++historyLoadRef.current;
     setHistoryWorkflow(workflow);
     setHistoryItems([]);
     setHistoryLoading(true);
     try {
       const { data } = await api.get(`/workflows/${workflow._id}/history`);
-      setHistoryItems(data);
-    } catch (requestError) { setError(friendlyError(requestError)); }
-    finally { setHistoryLoading(false); }
+      if (requestId === historyLoadRef.current) setHistoryItems(data || []);
+    } catch (requestError) {
+      if (requestId === historyLoadRef.current) {
+        setHistoryItems([]);
+        setError(friendlyError(requestError));
+      }
+    } finally {
+      if (requestId === historyLoadRef.current) setHistoryLoading(false);
+    }
   }
 
   async function setWorkspaceWorkflowStatus(workspace, status) {
+    if (workspaceActionSavingRef.current) return;
+    workspaceActionSavingRef.current = true;
     setWorkspaceActionSaving(true);
     setWorkspaceError("");
     setWorkspaceMessage("");
@@ -1199,7 +1406,10 @@ function App() {
       setWorkspaceMessage(data.message);
       await loadWorkspaces(activeWorkspace?.id);
     } catch (requestError) { setWorkspaceError(friendlyError(requestError)); }
-    finally { setWorkspaceActionSaving(false); }
+    finally {
+      workspaceActionSavingRef.current = false;
+      setWorkspaceActionSaving(false);
+    }
   }
 
   function handleFormMetaChange(changes) {
@@ -1325,6 +1535,7 @@ function App() {
 
   async function saveWorkflow(event, stayOnTab = null) {
     event?.preventDefault();
+    if (savingRef.current) return null;
     setError("");
     if (!form.name.trim()) {
       setError(templateMode ? "Enter a template name before saving." : "Enter a workflow name before saving.");
@@ -1399,7 +1610,9 @@ function App() {
         }
       }
     }
+    savingRef.current = true;
     setSaving(true);
+    const generation = sessionGenerationRef.current;
     try {
       const saveInput = {
         ...form,
@@ -1418,6 +1631,7 @@ function App() {
       delete saveInput._includeTrigger;
       if (templateMode) {
         const { data } = await api.post("/templates", saveInput);
+        if (generation !== sessionGenerationRef.current) return data;
         setCustomTemplates((items) => [data, ...items.filter((item) => item.id !== data.id)]);
         setEditing(null);
         setTemplateMode(false);
@@ -1430,10 +1644,12 @@ function App() {
       if (editing) {
         const { data } = await api.put(`/workflows/${editing._id}`, saveInput);
         saved = data;
+        if (generation !== sessionGenerationRef.current) return saved;
         setWorkflows((items) => items.map((item) => item._id === data._id ? data : item));
       } else {
         const { data } = await api.post("/workflows", saveInput);
         saved = data;
+        if (generation !== sessionGenerationRef.current) return saved;
         setWorkflows((items) => [data, ...items]);
       }
       refreshAutofixCandidates();
@@ -1454,6 +1670,7 @@ function App() {
       setError(friendlyError(requestError));
       return null;
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -1462,6 +1679,8 @@ function App() {
     event?.preventDefault();
     const content = assistantInput.trim();
     if (!content || assistantBusy) return;
+    const generation = sessionGenerationRef.current;
+    const requestWorkspaceId = activeWorkspace?.id;
     const previousMessages = assistantMessages;
     setAssistantInput("");
     setAssistantMessages((items) => [...items, { role: "user", content }]);
@@ -1470,9 +1689,10 @@ function App() {
       const { data } = await api.post("/agent/chat", {
         message: content,
         history: previousMessages.filter((item) => item.role === "user" || item.role === "assistant").slice(-12).map(({ role, content: text }) => ({ role, content: text })),
-        workspaceId: activeWorkspace?.id,
+        workspaceId: requestWorkspaceId,
       });
-      if (data.createdWorkflow && String(data.createdWorkflow.workspace) === String(activeWorkspace?.id)) {
+      if (generation !== sessionGenerationRef.current) return;
+      if (data.createdWorkflow && String(data.createdWorkflow.workspace) === String(requestWorkspaceId)) {
         setWorkflows((items) => [data.createdWorkflow, ...items.filter((item) => item._id !== data.createdWorkflow._id)]);
       }
       if (data.updatedWorkflow) {
@@ -1482,30 +1702,33 @@ function App() {
         setWorkflows((items) => items.filter((item) => item._id !== data.deletedWorkflowId));
       }
       if (data.refreshRequired) {
-        loadWorkspaces(activeWorkspace?.id);
+        loadWorkspaces(requestWorkspaceId);
         loadPersonalContextData();
       }
       setAssistantMessages((items) => [...items, { role: "assistant", content: data.reply, workflow: data.createdWorkflow || data.updatedWorkflow || null }]);
     } catch (requestError) {
-      setAssistantMessages((items) => [...items, { role: "assistant", content: friendlyError(requestError) }]);
-    } finally { setAssistantBusy(false); }
+      if (generation === sessionGenerationRef.current) setAssistantMessages((items) => [...items, { role: "assistant", content: friendlyError(requestError) }]);
+    } finally {
+      if (generation === sessionGenerationRef.current) setAssistantBusy(false);
+    }
   }
 
   async function deleteWorkflow() {
-    if (!workflowPendingDelete) return;
+    if (!workflowPendingDelete || deletingWorkflowRef.current) return;
+    deletingWorkflowRef.current = true;
+    const target = workflowPendingDelete;
+    const generation = sessionGenerationRef.current;
     setError("");
     try {
-      await api.delete(`/workflows/${workflowPendingDelete._id}`);
-      setWorkflows((items) => items.filter((item) => item._id !== workflowPendingDelete._id));
+      await api.delete(`/workflows/${target._id}`);
+      if (generation !== sessionGenerationRef.current) return;
+      setWorkflows((items) => items.filter((item) => item._id !== target._id));
       setWorkflowPendingDelete(null);
       refreshAutofixCandidates();
     } catch (requestError) {
-      if (requestError.response?.status === 401) {
-        setUser(null);
-        setAuthMode("login");
-        setWorkflows([]);
-      }
-      setError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setError(friendlyError(requestError));
+    } finally {
+      deletingWorkflowRef.current = false;
     }
   }
 
@@ -2189,7 +2412,7 @@ function NodeTestDialog({ state, onChange, onClose, onRun }) {
         {action.type === "value" && action.valueOperation !== "get" && <div className="node-test-notice">This previews the stored-value change. Testing does not change workspace data.</div>}
         <label className="form-label node-test-input-label">Sample previous-step output / trigger input<textarea rows={4} maxLength={15000} value={state.sampleInput} onChange={(event) => onChange({ sampleInput: event.target.value, result: null, error: "" })} placeholder="Enter sample data for this step" /></label>
         {state.error && <div className="settings-error" role="alert">{state.error}</div>}
-        {state.result && <div className="node-test-result" role="status"><div className="node-test-result-heading"><strong>{state.result.status}</strong><small>{state.result.durationMs} ms · test only</small></div><AssistantMessageContent content={state.result.output} /><AgentToolTrace trace={state.result.toolTrace} />{state.result.launchUrl && <a className="primary-button node-test-launch" href={state.result.launchUrl}><Phone size={14} />Open phone app</a>}</div>}
+        {state.result && <div className="node-test-result" role="status"><div className="node-test-result-heading"><strong>{state.result.status}</strong><small>{Number.isFinite(state.result.durationMs) ? `${state.result.durationMs} ms · ` : ""}test only</small></div><AssistantMessageContent content={state.result.output} /><AgentToolTrace trace={state.result.toolTrace} />{state.result.launchUrl && <a className="primary-button node-test-launch" href={state.result.launchUrl}><Phone size={14} />Open phone app</a>}</div>}
         <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose} disabled={state.busy}>Close</button><button type="button" className="primary-button" onClick={onRun} disabled={state.busy}>{state.busy ? "Testing…" : runLabel}</button></div>
       </section>
     </div>
@@ -2271,18 +2494,27 @@ function AgentToolTrace({ trace }) {
   );
 }
 
+function parseDisplayDate(date) {
+  if (!date) return null;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.getTime()) ? parsed : null;
+}
+
 function formatDate(date) {
-  if (!date) return "Just now";
-  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(new Date(date));
+  const parsed = parseDisplayDate(date);
+  if (!parsed) return date ? "—" : "Just now";
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(parsed);
 }
 
 function formatDateTime(date) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(date));
+  const parsed = parseDisplayDate(date);
+  if (!parsed) return "—";
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(parsed);
 }
 
 function toLocalDateTime(date) {
-  if (!date) return "";
-  const target = new Date(date);
+  const target = parseDisplayDate(date);
+  if (!target) return "";
   const localDate = new Date(target.getTime() - target.getTimezoneOffset() * 60000);
   return localDate.toISOString().slice(0, 16);
 }
