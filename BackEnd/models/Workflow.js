@@ -8,6 +8,7 @@ const workflowActionSchema = new mongoose.Schema({
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
   recipientEmails: { type: [{ type: String, trim: true, lowercase: true }], default: [] },
+  recipientRows: { type: [mongoose.Schema.Types.Mixed], default: [] },
   recipientFileName: { type: String, trim: true, maxlength: 255, default: "" },
   recipientFileWarning: { type: String, trim: true, maxlength: 240, default: "" },
   recipientImportIssues: { type: [mongoose.Schema.Types.Mixed], default: [] },

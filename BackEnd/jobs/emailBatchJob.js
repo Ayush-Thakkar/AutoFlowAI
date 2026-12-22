@@ -2,6 +2,7 @@ const EmailBatchJob = require("../models/EmailBatchJob");
 const ExecutionHistory = require("../models/ExecutionHistory");
 const Workflow = require("../models/Workflow");
 const { isEmailConfigured, createEmailTransporter, markdownToHtml, markdownToPlainText } = require("../services/emailService");
+const { renderVariables, findUnresolvedVariables } = require("../services/aiService");
 
 let timer = null;
 let processing = false;
@@ -42,31 +43,39 @@ async function processEmailBatch() {
     );
     if (!job) return;
     activeJob = job;
-    transporter = createEmailTransporter();
+    const concurrency = Math.min(Math.max(Number(process.env.BULK_EMAIL_CONCURRENCY || 20), 1), 50);
+    transporter = createEmailTransporter({ pool: true, maxConnections: concurrency });
     const from = process.env.EMAIL_FROM || process.env.SMTP_USER;
-    const intervalMs = Math.min(Math.max(Number(process.env.BULK_EMAIL_INTERVAL_MS || 250), 0), 10000);
-    for (let index = 0; index < job.recipients.length; index += 1) {
-      const recipient = job.recipients[index];
-      if (recipient.status === "Sent") continue;
-      recipient.status = "Processing";
+    const recipients = job.recipients.filter((recipient) => recipient.status !== "Sent");
+    for (let index = 0; index < recipients.length; index += concurrency) {
+      const batch = recipients.slice(index, index + concurrency);
+      batch.forEach((recipient) => { recipient.status = "Processing"; });
       await job.save();
-      try {
-        await transporter.sendMail({
-          from,
-          to: recipient.email,
-          subject: job.subject,
-          text: markdownToPlainText(job.message),
-          html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#252631">${markdownToHtml(job.message)}</div>`,
-        });
-        recipient.status = "Sent";
-        recipient.sentAt = new Date();
-        recipient.error = "";
-      } catch (error) {
-        recipient.status = "Failed";
-        recipient.error = String(error.message || "SMTP send failed.").slice(0, 500);
-      }
+      await Promise.all(batch.map(async (recipient) => {
+        try {
+          const context = { recipient: { name: recipient.name || "", email: recipient.email, fields: recipient.fields || {} } };
+          const subject = renderVariables(job.subject, context);
+          const message = renderVariables(job.message, context);
+          const unresolved = findUnresolvedVariables([subject, message], context);
+          if (unresolved.length && !job.forceSend) throw new Error(`Missing recipient data for ${unresolved.join(", ")}.`);
+          const info = await transporter.sendMail({
+            from,
+            to: recipient.email,
+            subject,
+            text: markdownToPlainText(message),
+            html: `<div style="font-family:Arial,sans-serif;font-size:14px;line-height:1.6;color:#252631">${markdownToHtml(message)}</div>`,
+          });
+          const wasRejected = (info.rejected || []).some((address) => String(address).toLowerCase() === recipient.email.toLowerCase());
+          if (wasRejected || !(info.accepted || []).length) throw new Error(info.response || "SMTP did not accept this recipient.");
+          recipient.status = "Sent";
+          recipient.sentAt = new Date();
+          recipient.error = "";
+        } catch (error) {
+          recipient.status = "Failed";
+          recipient.error = String(error.message || "SMTP send failed.").slice(0, 500);
+        }
+      }));
       await job.save();
-      if (intervalMs > 0 && index < job.recipients.length - 1) await new Promise((resolve) => setTimeout(resolve, intervalMs));
     }
     await finishJob(job);
   } catch (error) {

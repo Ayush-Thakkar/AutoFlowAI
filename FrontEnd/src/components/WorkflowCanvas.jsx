@@ -824,7 +824,7 @@ function CanvasInner({
                     if (!file) return;
                     try {
                       const parsed = await readEmailRecipientFile(file);
-                      updateSelectedAction({ recipientEmail: "", recipientFileName: file.name, recipientEmails: parsed.recipients, recipientImportIssues: parsed.issues, recipientFileWarning: parsed.warning });
+                      updateSelectedAction({ recipientEmail: "", recipientFileName: file.name, recipientEmails: parsed.recipients, recipientRows: parsed.recipientRows, recipientImportIssues: parsed.issues, recipientFileWarning: parsed.warning });
                       setEmailUploadError("");
                     } catch (error) {
                       setEmailUploadError(error.message || "Could not read this recipient file.");
@@ -832,7 +832,7 @@ function CanvasInner({
                   }} />
                 </label>
                 {emailUploadError && <div className="settings-error" role="alert">{emailUploadError}</div>}
-                {selectedNode.data.recipientFileName && <div className="email-recipient-file-summary"><span><strong>{selectedNode.data.recipientFileName}</strong><small>{selectedNode.data.recipientEmails?.length || 0} valid unique · {selectedNode.data.recipientImportIssues?.length || 0} invalid or duplicate</small>{selectedNode.data.recipientFileWarning && <small className="email-recipient-file-warning">{selectedNode.data.recipientFileWarning}</small>}</span><button type="button" className="row-action delete-action" onClick={() => { updateSelectedAction({ recipientFileName: "", recipientEmails: [], recipientImportIssues: [], recipientFileWarning: "" }); setEmailUploadError(""); }}>Remove file</button></div>}
+                {selectedNode.data.recipientFileName && <div className="email-recipient-file-summary"><span><strong>{selectedNode.data.recipientFileName}</strong><small>{selectedNode.data.recipientEmails?.length || 0} valid unique · {selectedNode.data.recipientImportIssues?.length || 0} invalid or duplicate</small>{selectedNode.data.recipientFileWarning && <small className="email-recipient-file-warning">{selectedNode.data.recipientFileWarning}</small>}</span><button type="button" className="row-action delete-action" onClick={() => { updateSelectedAction({ recipientFileName: "", recipientEmails: [], recipientRows: [], recipientImportIssues: [], recipientFileWarning: "" }); setEmailUploadError(""); }}>Remove file</button></div>}
                 <label className="form-label">
                   Subject
                   <input
@@ -854,6 +854,7 @@ function CanvasInner({
                     placeholder="Write your email message"
                   />
                 </label>
+                {selectedNode.data.recipientFileName && <small className="field-hint">Personalize per row with <code>{"{{recipient.name}}"}</code>, <code>{"{{recipient.email}}"}</code>, or a column such as <code>{"{{recipient.companyName}}"}</code>.</small>}
                 {variableChips.length > 0 && (
                   <div className="variable-chips">
                     {variableChips.map((token) => (

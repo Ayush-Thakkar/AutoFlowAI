@@ -2,7 +2,7 @@ const crypto = require("crypto");
 const ExecutionHistory = require("../models/ExecutionHistory");
 const WorkflowExecutionLock = require("../models/WorkflowExecutionLock");
 const { isEmailConfigured, assertEmailVariablesResolved, sendWorkflowReminder, sendEmailAction } = require("./emailService");
-const { runAiAction, renderVariables } = require("./aiService");
+const { runAiAction, renderVariables, renderVariablesForRecipient } = require("./aiService");
 const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
 const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
@@ -140,7 +140,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       if (action.recipientFileName) {
         const recipientEmails = Array.isArray(action.recipientEmails) ? action.recipientEmails : [];
         if (!recipientEmails.length || recipientEmails.length > 5000) throw new Error("The bulk email recipient list is empty or exceeds the 5,000 address limit.");
-        assertEmailVariablesResolved({ ...action.toObject(), recipientEmail: recipientEmails[0] }, context);
+        const rowByEmail = new Map((action.recipientRows || []).map((row) => [String(row.email || "").toLowerCase(), row]));
         const job = await EmailBatchJob.create({
           workflow: workflow._id,
           owner: workflow.owner,
@@ -148,9 +148,13 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
           actionId: action._id,
           triggerType,
           scheduledFor: runAt,
-          subject: renderVariables(action.subject || `AutoFlowAI: ${workflow.name}`, context),
-          message: renderVariables(action.message, context),
-          recipients: recipientEmails.map((email) => ({ email, status: "Pending" })),
+          subject: renderVariablesForRecipient(action.subject || `AutoFlowAI: ${workflow.name}`, context),
+          message: renderVariablesForRecipient(action.message, context),
+          forceSend: action.forceSend,
+          recipients: recipientEmails.map((email) => {
+            const row = rowByEmail.get(String(email).toLowerCase()) || {};
+            return { email, name: row.name || "", fields: row.fields || {}, status: "Pending" };
+          }),
           status: "Queued",
         });
         emailBatchJobId = job._id;

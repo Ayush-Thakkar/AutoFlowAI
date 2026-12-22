@@ -69,6 +69,19 @@ function resolveVariableReference(reference, context = {}) {
     return { recognized: true, value: formatVariableValue(simpleReferences[reference]) };
   }
 
+  const recipientReference = /^recipient\.([a-z][a-z0-9_]*)$/i.exec(reference);
+  if (recipientReference) {
+    const key = recipientReference[1];
+    const recipient = context.recipient || {};
+    const fieldKey = Object.keys(recipient.fields || {}).find((field) => field.toLowerCase() === key.toLowerCase());
+    const value = key.toLowerCase() === "name"
+      ? recipient.name
+      : key.toLowerCase() === "email"
+        ? recipient.email
+        : fieldKey ? recipient.fields[fieldKey] : undefined;
+    return { recognized: true, value: formatVariableValue(value) };
+  }
+
   let match = /^var\.([A-Za-z0-9_]+)$/.exec(reference);
   if (match) {
     const key = match[1];
@@ -136,6 +149,22 @@ function renderVariables(text, context = {}) {
   });
 }
 
+// Bulk email content is queued before a recipient is selected. Resolve workflow
+// variables now, but keep per-recipient variables intact for the batch worker.
+function renderVariablesForRecipient(text, context = {}) {
+  const preserved = [];
+  const protectedText = String(text ?? "").replace(/\{\{\s*(recipient\.[a-z][a-z0-9_]*)\s*\}\}/gi, (token) => {
+    const marker = `\u0000RECIPIENT_${preserved.length}\u0000`;
+    preserved.push(token);
+    return marker;
+  });
+  let rendered = renderVariables(protectedText, context);
+  preserved.forEach((token, index) => {
+    rendered = rendered.replace(`\u0000RECIPIENT_${index}\u0000`, token);
+  });
+  return rendered;
+}
+
 async function runAiAction(action, context = {}) {
   const { apiKey, baseURL, model } = getAiConfig();
   const mode = action.aiMode || "summarize";
@@ -186,4 +215,4 @@ async function runAiAction(action, context = {}) {
   return output;
 }
 
-module.exports = { runAiAction, renderVariables, findUnresolvedVariables, getAiConfig };
+module.exports = { runAiAction, renderVariables, renderVariablesForRecipient, findUnresolvedVariables, getAiConfig };

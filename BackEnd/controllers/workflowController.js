@@ -160,6 +160,14 @@ function getWorkflowInput(rawBody) {
       type: action.type,
       recipientEmail: String(action.recipientEmail || "").trim(),
       recipientEmails: Array.isArray(action.recipientEmails) ? action.recipientEmails.slice(0, 5000).map((email) => String(email).trim().toLowerCase()) : [],
+      recipientRows: Array.isArray(action.recipientRows) ? action.recipientRows.slice(0, 5000).map((row) => ({
+        email: String(row?.email || "").trim().toLowerCase(),
+        name: String(row?.name || "").trim().slice(0, 200),
+        fields: Object.fromEntries(Object.entries(row?.fields && typeof row.fields === "object" && !Array.isArray(row.fields) ? row.fields : {})
+          .filter(([key, value]) => /^[a-z][a-zA-Z0-9_]{0,59}$/.test(key) && ["string", "number", "boolean"].includes(typeof value))
+          .slice(0, 50)
+          .map(([key, value]) => [key, String(value).slice(0, 500)])),
+      })) : [],
       recipientFileName: String(action.recipientFileName || "").trim().slice(0, 255),
       recipientFileWarning: String(action.recipientFileWarning || "").trim().slice(0, 240),
       recipientImportIssues: Array.isArray(action.recipientImportIssues) ? action.recipientImportIssues.slice(0, 5000).map((issue) => ({

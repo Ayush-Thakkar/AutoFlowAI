@@ -58,6 +58,7 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
   if (action.type === "email") {
     if (action.recipientFileName) {
       const recipients = Array.isArray(action.recipientEmails) ? action.recipientEmails : [];
+      const recipientRows = Array.isArray(action.recipientRows) ? action.recipientRows : [];
       const seen = new Set();
       const errors = Array.isArray(action.recipientImportIssues) ? action.recipientImportIssues : [];
       if (!/\.(csv|xlsx|xls)$/i.test(String(action.recipientFileName))) throw Object.assign(new Error("Use a .csv, .xlsx, or .xls recipient file."), { status: 400 });
@@ -80,6 +81,19 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
         "No email was sent during this test.",
         "A valid format does not guarantee that the mailbox exists or accepts the message; SMTP/provider rejections can still happen during a real run.",
       ];
+      const personalizationTokens = [...new Set(`${action.subject || ""}\n${action.message || ""}`.match(/\{\{\s*recipient\.([a-z][a-z0-9_]*)\s*\}\}/gi) || [])];
+      if (personalizationTokens.length) {
+        const rowByEmail = new Map(recipientRows.map((row) => [String(row.email || "").toLowerCase(), row]));
+        const missing = recipients.filter((email) => personalizationTokens.some((token) => {
+          const key = token.match(/recipient\.([a-z][a-z0-9_]*)/i)?.[1]?.toLowerCase();
+          const row = rowByEmail.get(String(email).toLowerCase());
+          const fieldKey = Object.keys(row?.fields || {}).find((field) => field.toLowerCase() === key);
+          const value = key === "email" ? email : key === "name" ? row?.name : fieldKey ? row.fields[fieldKey] : undefined;
+          return value === undefined || value === null || String(value).trim() === "";
+        }));
+        lines.push(`Personalization fields checked: ${personalizationTokens.join(", ")}.`);
+        if (missing.length) lines.push(`Warning: ${missing.length} recipient(s) lack a value for a used personalization field. With Force send off, those messages will be skipped; with it on, missing fields are blank.`);
+      }
       if (action.recipientFileWarning) lines.push(`Warning: ${action.recipientFileWarning}`);
       if (errors.length) {
         lines.push("Rows skipped from the real send:");

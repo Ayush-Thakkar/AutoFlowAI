@@ -2316,15 +2316,16 @@ function App() {
                                 try {
                                   setError("");
                                   const parsed = await readEmailRecipientFile(file);
-                                  updateAction(action.clientKey, { recipientEmail: "", recipientFileName: file.name, recipientEmails: parsed.recipients, recipientImportIssues: parsed.issues, recipientFileWarning: parsed.warning });
+                                  updateAction(action.clientKey, { recipientEmail: "", recipientFileName: file.name, recipientEmails: parsed.recipients, recipientRows: parsed.recipientRows, recipientImportIssues: parsed.issues, recipientFileWarning: parsed.warning });
                                 } catch (error) {
                                   setError(error.message || "Could not read this recipient file.");
                                 }
                               }} /></label>
-                              {action.recipientFileName && <div className="email-recipient-file-summary"><span><strong>{action.recipientFileName}</strong><small>{action.recipientEmails?.length || 0} valid unique · {action.recipientImportIssues?.length || 0} invalid or duplicate</small>{action.recipientFileWarning && <small className="email-recipient-file-warning">{action.recipientFileWarning}</small>}</span><button type="button" className="row-action delete-action" onClick={() => updateAction(action.clientKey, { recipientFileName: "", recipientEmails: [], recipientImportIssues: [], recipientFileWarning: "" })}>Remove file</button></div>}
+                              {action.recipientFileName && <div className="email-recipient-file-summary"><span><strong>{action.recipientFileName}</strong><small>{action.recipientEmails?.length || 0} valid unique · {action.recipientImportIssues?.length || 0} invalid or duplicate</small>{action.recipientFileWarning && <small className="email-recipient-file-warning">{action.recipientFileWarning}</small>}</span><button type="button" className="row-action delete-action" onClick={() => updateAction(action.clientKey, { recipientFileName: "", recipientEmails: [], recipientRows: [], recipientImportIssues: [], recipientFileWarning: "" })}>Remove file</button></div>}
                             </div>
                             <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
                             <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message (supports {{ai_output}}, {{http.body}}, {{var.KEY}})" /></label>
+                            {action.recipientFileName && <small className="field-hint">Personalize per row with <code>{"{{recipient.name}}"}</code>, <code>{"{{recipient.email}}"}</code>, or a column such as <code>{"{{recipient.companyName}}"}</code>.</small>}
                             <label className="setting-toggle force-send-toggle">
                               <span><strong>Force send</strong><small>Send even when a referenced variable is missing or empty.</small></span>
                               <input type="checkbox" checked={Boolean(action.forceSend)} onChange={(event) => updateAction(action.clientKey, { forceSend: event.target.checked })} />
