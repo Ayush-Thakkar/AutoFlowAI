@@ -12,6 +12,7 @@ const personalRoutes = require("./routes/personalRoutes");
 const templateRoutes = require("./routes/templateRoutes");
 const { getSecret } = require("./services/authService");
 const { startWorkflowReminderJob } = require("./jobs/workflowReminderJob");
+const { startEmailBatchJob } = require("./jobs/emailBatchJob");
 
 const app = express();
 const port = process.env.PORT || 5000;
@@ -28,7 +29,7 @@ app.use(cors({
   },
   credentials: true,
 }));
-app.use(express.json());
+app.use(express.json({ limit: "5mb" }));
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const FORM_CONTENT_TYPES = new Set(["application/x-www-form-urlencoded", "multipart/form-data", "text/plain"]);
@@ -87,6 +88,7 @@ async function startServer() {
     app.listen(port, () => {
       console.log(`Server is running at http://localhost:${port}`);
       startWorkflowReminderJob();
+      startEmailBatchJob().catch((error) => console.error(`Could not start bulk email worker: ${error.message}`));
     });
   } catch (error) {
     console.error(`Could not start server: ${error.message}`);

@@ -6,6 +6,8 @@ const { runAiAction, renderVariables } = require("./aiService");
 const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
 const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
+const { sendSmsAction } = require("./smsService");
+const EmailBatchJob = require("../models/EmailBatchJob");
 
 function sameInstant(first, second) {
   return first && second && new Date(first).getTime() === new Date(second).getTime();
@@ -43,7 +45,9 @@ function evaluateCondition(action, context) {
 }
 
 function stepRecipientLabel(action, context = {}) {
+  if (action.type === "email" && action.recipientFileName) return `${(action.recipientEmails || []).length} recipients`;
   if (action.type === "email") return renderVariables(action.recipientEmail || "", context).trim();
+  if (action.type === "sms") return renderVariables(action.recipientPhone || "", context).trim();
   if (action.type === "call") return renderVariables(action.recipientPhone || "", context).trim();
   if (action.type === "ai") return action.aiMode || "summarize";
   if (action.type === "agent") return action.agentModel || "default model";
@@ -126,13 +130,36 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
   let outputText = "";
   let haltFlow = false;
   let toolTrace = [];
+  let emailBatchJobId = null;
 
   try {
     if (action.type === "email") {
-      assertEmailVariablesResolved(action, context);
       if (!isEmailConfigured()) {
         throw new Error("Email is not configured. Add the SMTP settings to the backend environment.");
       }
+      if (action.recipientFileName) {
+        const recipientEmails = Array.isArray(action.recipientEmails) ? action.recipientEmails : [];
+        if (!recipientEmails.length || recipientEmails.length > 5000) throw new Error("The bulk email recipient list is empty or exceeds the 5,000 address limit.");
+        assertEmailVariablesResolved({ ...action.toObject(), recipientEmail: recipientEmails[0] }, context);
+        const job = await EmailBatchJob.create({
+          workflow: workflow._id,
+          owner: workflow.owner,
+          workspace: workflow.workspace,
+          actionId: action._id,
+          triggerType,
+          scheduledFor: runAt,
+          subject: renderVariables(action.subject || `AutoFlowAI: ${workflow.name}`, context),
+          message: renderVariables(action.message, context),
+          recipients: recipientEmails.map((email) => ({ email, status: "Pending" })),
+          status: "Queued",
+        });
+        emailBatchJobId = job._id;
+        outputText = `Queued ${recipientEmails.length} individual emails. Invalid and duplicate file rows were skipped during import.`;
+        action.lastOutput = outputText;
+        action.executionStatus = "Queued";
+        context.lastOutput = outputText;
+      } else {
+        assertEmailVariablesResolved(action, context);
       const renderedAction = {
         ...action.toObject(),
         recipientEmail: renderVariables(action.recipientEmail || "", context).trim(),
@@ -143,6 +170,17 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
         throw new Error("The rendered email address is invalid. Check the recipient or variable value.");
       }
       await sendEmailAction(renderedAction, workflow);
+      action.executionStatus = "Sent";
+      }
+    } else if (action.type === "sms") {
+      const renderedAction = {
+        ...action.toObject(),
+        recipientPhone: renderVariables(action.recipientPhone || "", context).trim(),
+        smsTemplateId: renderVariables(action.smsTemplateId || "", context).trim(),
+      };
+      await sendSmsAction(renderedAction, { context });
+      outputText = `SMS accepted by MSG91 for ${renderedAction.recipientPhone}.`;
+      action.lastOutput = outputText;
       action.executionStatus = "Sent";
     } else if (action.type === "ai") {
       outputText = await runAiAction(action, context);
@@ -215,11 +253,12 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
   const recipientLabel = stepRecipientLabel(action, context);
 
   await workflow.save();
-  await ExecutionHistory.create({
+  const historyEntry = await ExecutionHistory.create({
     workflow: workflow._id,
     owner: workflow.owner,
     workspace: workflow.workspace,
     actionId: action._id,
+    ...(emailBatchJobId ? { emailBatchJob: emailBatchJobId } : {}),
     actionType: action.type,
     triggerType,
     recipient: recipientLabel,
@@ -230,6 +269,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
     error: action.executionError,
     ...(action.type === "agent" ? { toolTrace } : {}),
   });
+  if (emailBatchJobId) await EmailBatchJob.updateOne({ _id: emailBatchJobId }, { $set: { executionHistory: historyEntry._id } });
 
   return {
     skipped: false,
@@ -242,6 +282,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       durationMs,
       output: outputText,
       error: action.executionError,
+      ...(emailBatchJobId ? { emailBatchJobId: String(emailBatchJobId) } : {}),
       ...(toolTrace.length ? { toolTrace } : {}),
     },
   };

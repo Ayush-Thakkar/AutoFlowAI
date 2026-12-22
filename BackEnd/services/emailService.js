@@ -39,6 +39,16 @@ function isEmailConfigured() {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
+function createEmailTransporter() {
+  if (!isEmailConfigured()) throw new Error("Email is not configured. Add the SMTP settings to the backend environment.");
+  return nodemailer.createTransport({
+    host: process.env.SMTP_HOST,
+    port: Number(process.env.SMTP_PORT || 587),
+    secure: process.env.SMTP_SECURE === "true",
+    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+  });
+}
+
 async function sendWorkflowReminder(workflow) {
   const transporter = nodemailer.createTransport({
     host: process.env.SMTP_HOST,
@@ -88,12 +98,7 @@ function assertEmailVariablesResolved(action, context = {}) {
 }
 
 async function sendEmailAction(action, workflow) {
-  const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === "true",
-    auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
-  });
+  const transporter = createEmailTransporter();
 
   const message = String(action.message || "");
   await transporter.sendMail({
@@ -137,4 +142,4 @@ async function sendPartnerAccepted({ email, partnerName }) {
   });
 }
 
-module.exports = { isEmailConfigured, assertEmailVariablesResolved, sendWorkflowReminder, sendEmailAction, sendPartnerInvite, sendPartnerAccepted, markdownToHtml, markdownToPlainText };
+module.exports = { isEmailConfigured, createEmailTransporter, assertEmailVariablesResolved, sendWorkflowReminder, sendEmailAction, sendPartnerInvite, sendPartnerAccepted, markdownToHtml, markdownToPlainText };

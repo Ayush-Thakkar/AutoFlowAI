@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { AGENT_TOOL_OPTIONS, defaultActionData } from "../utils/workflowGraph.js";
+import { readEmailRecipientFile } from "../utils/emailRecipientFile.js";
 
 const NODE_META = {
   ai: { label: "AI Summarize", subtitle: "Summarize, extract, classify", icon: Sparkles },
@@ -46,6 +47,7 @@ const NODE_META = {
   value: { label: "Store Value", subtitle: "Save and reuse one value", icon: Database },
   email: { label: "Send Email", subtitle: "Deliver via SMTP", icon: Mail },
   call: { label: "Phone Call", subtitle: "Windows Call Companion", icon: Phone },
+  sms: { label: "Send SMS", subtitle: "Deliver through MSG91", icon: MessageSquare },
 };
 
 function isTriggerNodeLike(node) {
@@ -113,6 +115,8 @@ function ActionNode({ id, data, selected }) {
     preview = data.recipientEmail || data.subject || "Set recipient & message";
   } else if (!data.readOnly && data.actionType === "call") {
     preview = data.recipientPhone || "Set international phone (+...)";
+  } else if (!data.readOnly && data.actionType === "sms") {
+    preview = data.recipientPhone || "Set recipient & MSG91 template";
   } else if (!data.readOnly && data.actionType === "ai") {
     const modeLabel = data.aiMode === "action_items"
       ? "Action items"
@@ -205,6 +209,7 @@ function CanvasInner({
   }, [nodes, edges]);
   const { screenToFlowPosition, getViewport, setViewport } = useReactFlow();
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [emailUploadError, setEmailUploadError] = useState("");
 
   const deleteNodeById = useCallback((targetId) => {
     if (readOnly) return;
@@ -806,11 +811,28 @@ function CanvasInner({
                     type="email"
                     required
                     maxLength={254}
-                    value={selectedNode.data.recipientEmail}
+                  value={selectedNode.data.recipientEmail || ""}
+                  disabled={Boolean(selectedNode.data.recipientFileName)}
                     onChange={(event) => updateSelectedAction({ recipientEmail: event.target.value })}
-                    placeholder="you@example.com"
+                    placeholder={selectedNode.data.recipientFileName ? "Disabled while a recipient file is attached" : "you@example.com"}
                   />
                 </label>
+                <label className="form-label">Recipient file <small>OPTIONAL · CSV OR EXCEL</small>
+                  <input type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    try {
+                      const parsed = await readEmailRecipientFile(file);
+                      updateSelectedAction({ recipientEmail: "", recipientFileName: file.name, recipientEmails: parsed.recipients, recipientImportIssues: parsed.issues, recipientFileWarning: parsed.warning });
+                      setEmailUploadError("");
+                    } catch (error) {
+                      setEmailUploadError(error.message || "Could not read this recipient file.");
+                    }
+                  }} />
+                </label>
+                {emailUploadError && <div className="settings-error" role="alert">{emailUploadError}</div>}
+                {selectedNode.data.recipientFileName && <div className="email-recipient-file-summary"><span><strong>{selectedNode.data.recipientFileName}</strong><small>{selectedNode.data.recipientEmails?.length || 0} valid unique · {selectedNode.data.recipientImportIssues?.length || 0} invalid or duplicate</small>{selectedNode.data.recipientFileWarning && <small className="email-recipient-file-warning">{selectedNode.data.recipientFileWarning}</small>}</span><button type="button" className="row-action delete-action" onClick={() => { updateSelectedAction({ recipientFileName: "", recipientEmails: [], recipientImportIssues: [], recipientFileWarning: "" }); setEmailUploadError(""); }}>Remove file</button></div>}
                 <label className="form-label">
                   Subject
                   <input

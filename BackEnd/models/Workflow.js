@@ -3,11 +3,17 @@ const mongoose = require("mongoose");
 const workflowActionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"],
+    enum: ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"],
     required: true,
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
+  recipientEmails: { type: [{ type: String, trim: true, lowercase: true }], default: [] },
+  recipientFileName: { type: String, trim: true, maxlength: 255, default: "" },
+  recipientFileWarning: { type: String, trim: true, maxlength: 240, default: "" },
+  recipientImportIssues: { type: [mongoose.Schema.Types.Mixed], default: [] },
   recipientPhone: { type: String, trim: true, default: "" },
+  smsTemplateId: { type: String, trim: true, maxlength: 100, default: "" },
+  smsVariablesJson: { type: String, trim: true, maxlength: 5000, default: "{}" },
   subject: { type: String, trim: true, maxlength: 160, default: "" },
   message: { type: String, trim: true, maxlength: 1000, default: "" },
   forceSend: { type: Boolean, default: false },
@@ -61,7 +67,7 @@ const workflowActionSchema = new mongoose.Schema({
   lastAttemptedFor: { type: Date, default: null },
   executionStatus: {
     type: String,
-    enum: ["Pending", "Processing", "Ready", "Opened", "Sent", "Completed", "Skipped", "Failed"],
+    enum: ["Pending", "Queued", "Processing", "Ready", "Opened", "Sent", "Completed", "Skipped", "Failed"],
     default: "Pending",
   },
   executionError: { type: String, default: "" },

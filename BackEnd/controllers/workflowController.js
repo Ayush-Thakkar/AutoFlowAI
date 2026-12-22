@@ -159,7 +159,17 @@ function getWorkflowInput(rawBody) {
     return {
       type: action.type,
       recipientEmail: String(action.recipientEmail || "").trim(),
+      recipientEmails: Array.isArray(action.recipientEmails) ? action.recipientEmails.slice(0, 5000).map((email) => String(email).trim().toLowerCase()) : [],
+      recipientFileName: String(action.recipientFileName || "").trim().slice(0, 255),
+      recipientFileWarning: String(action.recipientFileWarning || "").trim().slice(0, 240),
+      recipientImportIssues: Array.isArray(action.recipientImportIssues) ? action.recipientImportIssues.slice(0, 5000).map((issue) => ({
+        row: Number.parseInt(issue?.row, 10) || 0,
+        email: String(issue?.email || "").slice(0, 254),
+        reason: String(issue?.reason || "Invalid email address").slice(0, 80),
+      })) : [],
       recipientPhone: String(action.recipientPhone || "").trim(),
+      smsTemplateId: String(action.smsTemplateId || "").trim().slice(0, 100),
+      smsVariablesJson: String(action.smsVariablesJson || "{}").trim().slice(0, 5000),
       subject: String(action.subject || "").trim(),
       message: String(action.message || "").trim(),
       forceSend: action.forceSend === true,
@@ -247,12 +257,23 @@ function getWorkflowInput(rawBody) {
 
   for (let index = 0; index < actions.length; index += 1) {
     const action = actions[index];
-    if (!["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
+    if (!["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
       const error = new Error("Unsupported workflow action type.");
       error.status = 400;
       throw error;
     }
-    if (action.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(action.recipientEmail) && !/\{\{.+\}\}/.test(action.recipientEmail)) {
+    if (action.type === "email" && action.recipientFileName) {
+      if (!action.recipientEmails.length || action.recipientEmails.length > 5000) {
+        const error = new Error("Upload a recipient file with 1 to 5,000 valid unique email addresses.");
+        error.status = 400;
+        throw error;
+      }
+      if (action.recipientEmails.some((email) => email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+        const error = new Error("The recipient file contains invalid addresses in its saved recipient list. Upload it again to validate the file.");
+        error.status = 400;
+        throw error;
+      }
+    } else if (action.type === "email" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(action.recipientEmail) && !/\{\{.+\}\}/.test(action.recipientEmail)) {
       const error = new Error("Enter a valid email address for the email action.");
       error.status = 400;
       throw error;
@@ -261,6 +282,19 @@ function getWorkflowInput(rawBody) {
       const error = new Error("Enter the call recipient's phone number in international format, such as +14155552671.");
       error.status = 400;
       throw error;
+    }
+    if (action.type === "sms") {
+      if (!/^\+[1-9]\d{7,14}$/.test(action.recipientPhone) && !/\{\{.+\}\}/.test(action.recipientPhone)) {
+        const error = new Error("Enter the SMS recipient in international format, such as +919876543210.");
+        error.status = 400;
+        throw error;
+      }
+      if (!String(action.smsTemplateId || "").trim()) {
+        const error = new Error("Enter the MSG91 template ID for this SMS action.");
+        error.status = 400;
+        throw error;
+      }
+      require("../services/smsService").parseSmsVariables(action.smsVariablesJson || "{}");
     }
     if (action.type === "email" && !action.message) {
       const error = new Error("Add a message to every email action.");
@@ -797,7 +831,7 @@ async function testWorkflowActionController(req, res, next) {
 
     res.json(result);
   } catch (error) {
-    if (action?.type && ["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
+    if (action?.type && ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
       try {
         await NodeTestExecution.create({
           owner: req.user._id,

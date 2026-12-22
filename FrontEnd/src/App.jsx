@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import logo from "../Logo.png";
 import AssistantMessageContent from "./components/AssistantMessageContent.jsx";
+import { readEmailRecipientFile } from "./utils/emailRecipientFile.js";
 const LandingPage = lazy(() => import("./components/LandingPage.jsx"));
 const WorkflowCanvas = lazy(() => import("./components/WorkflowCanvas.jsx"));
 const PersonalPanel = lazy(() => import("./components/PersonalPanel.jsx"));
@@ -71,6 +72,7 @@ const THEME_OPTIONS = [
 
 function actionLabel(type) {
   if (type === "email") return "Email";
+  if (type === "sms") return "SMS";
   if (type === "call") return "Call";
   if (type === "ai") return "AI";
   if (type === "agent") return "AI Agent";
@@ -84,6 +86,7 @@ function actionLabel(type) {
 
 function ActionIcon({ type, size = 11 }) {
   if (type === "email") return <Mail size={size} />;
+  if (type === "sms") return <MessageSquare size={size} />;
   if (type === "call") return <Phone size={size} />;
   if (type === "ai") return <Sparkles size={size} />;
   if (type === "agent") return <Bot size={size} />;
@@ -97,6 +100,54 @@ function ActionIcon({ type, size = 11 }) {
 
 function friendlyError(error) {
   return error.response?.data?.message || "Could not reach the backend. Check that the API and MongoDB are running.";
+}
+
+function customTemplateStorageKey(userId) {
+  return `autoflow-custom-templates-${userId}`;
+}
+
+function readLocalCustomTemplates(userId) {
+  if (!userId) return [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(customTemplateStorageKey(userId)) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalCustomTemplates(userId, templates) {
+  if (!userId) return false;
+  try {
+    localStorage.setItem(customTemplateStorageKey(userId), JSON.stringify(templates));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function templateWithoutRuntimeFields(template) {
+  const runtimeFields = new Set(["_id", "owner", "workspaceId", "notificationEmail", "webhookToken", "emailSentAt", "lastRunAt", "lastScheduledFor", "accessRole"]);
+  return {
+    ...Object.fromEntries(Object.entries(template).filter(([key]) => !runtimeFields.has(key))),
+    actions: (template.actions || []).map((rawAction) => {
+      const action = rawAction?.toObject?.() || rawAction || {};
+      const actionRuntimeFields = new Set(["_id", "clientKey", "lastOutput", "lastAttemptedFor", "executionStatus", "executionError"]);
+      return Object.fromEntries(Object.entries(action).filter(([key]) => !actionRuntimeFields.has(key)));
+    }),
+  };
+}
+
+function templateForTransfer(template) {
+  const sensitiveKey = /(password|secret|token|credential|authorization|api.?key)/i;
+  const clean = (value) => {
+    if (Array.isArray(value)) return value.map(clean);
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value)
+      .filter(([key]) => !sensitiveKey.test(key))
+      .map(([key, nested]) => [key, clean(nested)]));
+  };
+  return clean(templateWithoutRuntimeFields(template));
 }
 
 function buildCustomTemplate(template) {
@@ -166,6 +217,7 @@ function App() {
   const [workflowPendingDelete, setWorkflowPendingDelete] = useState(null);
   const [workflowToMove, setWorkflowToMove] = useState(null);
   const [customTemplates, setCustomTemplates] = useState([]);
+  const templateImportRef = useRef(null);
   const [templateMode, setTemplateMode] = useState(false);
   const [templatesMessage, setTemplatesMessage] = useState("");
   const [workflowForTemplate, setWorkflowForTemplate] = useState(null);
@@ -450,11 +502,67 @@ function App() {
       setCustomTemplates([]);
       return;
     }
+    const localTemplates = readLocalCustomTemplates(user?.id).filter((template) => String(template.workspace || "") === String(workspaceId));
+    if (requestId === templateLoadRef.current && generation === sessionGenerationRef.current) setCustomTemplates(localTemplates);
     try {
       const { data } = await api.get("/templates", { params: { workspaceId } });
-      if (requestId === templateLoadRef.current && generation === sessionGenerationRef.current) setCustomTemplates(Array.isArray(data) ? data : []);
+      if (requestId !== templateLoadRef.current || generation !== sessionGenerationRef.current) return;
+      const merged = [...localTemplates];
+      for (const template of Array.isArray(data) ? data : []) {
+        if (!merged.some((existing) => String(existing.id) === String(template.id))) merged.push(template);
+      }
+      setCustomTemplates(merged);
+      writeLocalCustomTemplates(user?.id, merged);
     } catch {
       // Keep the built-in templates available if custom templates cannot load.
+    }
+  }
+
+  function exportCustomTemplates() {
+    const templates = customTemplates.map(templateForTransfer);
+    const payload = { app: "AutoFlowAI", kind: "custom-templates", version: 1, exportedAt: new Date().toISOString(), templates };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `autoflow-templates-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTemplatesMessage(`${templates.length} custom template${templates.length === 1 ? "" : "s"} exported. Keep the file somewhere you can access from the other browser.`);
+  }
+
+  async function importCustomTemplates(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    if (!activeWorkspace?.isOwner) {
+      setTemplatesMessage("Switch to a workspace you own before importing templates.");
+      return;
+    }
+    try {
+      if (file.size > 5 * 1024 * 1024) throw new Error("The template file is larger than 5 MB.");
+      const payload = JSON.parse(await file.text());
+      if (payload?.app !== "AutoFlowAI" || payload?.kind !== "custom-templates" || payload?.version !== 1 || !Array.isArray(payload.templates)) {
+        throw new Error("This is not a supported AutoFlowAI template export file.");
+      }
+      if (payload.templates.length > 100) throw new Error("Import up to 100 templates at a time.");
+      const validTemplates = payload.templates.filter((item) => item && typeof item === "object" && typeof (item.name || item.label) === "string" && Array.isArray(item.actions) && item.actions.length <= 100 && item.actions.every((action) => action && typeof action.type === "string") && (!item.visualGraph || (Array.isArray(item.visualGraph.nodes) && Array.isArray(item.visualGraph.edges))));
+      if (validTemplates.length !== payload.templates.length) throw new Error("Some templates have an invalid name or action configuration. No templates were imported.");
+
+      const imported = validTemplates.map((item) => ({
+        ...templateForTransfer(item),
+        id: `local-${crypto.randomUUID()}`,
+        workspace: activeWorkspace.id,
+        sourceWorkflow: null,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      }));
+      const nextTemplates = [...imported, ...customTemplates];
+      if (!writeLocalCustomTemplates(user?.id, nextTemplates)) throw new Error("Could not save these templates in this browser. Check available browser storage and try again.");
+      setCustomTemplates(nextTemplates);
+      setTemplatesMessage(`Imported ${imported.length} custom template${imported.length === 1 ? "" : "s"} into “${activeWorkspace.name}”.`);
+    } catch (error) {
+      setTemplatesMessage(error instanceof SyntaxError ? "The selected file is not valid JSON." : error.message || "Could not import this template file.");
     }
   }
 
@@ -1551,21 +1659,44 @@ function App() {
     }
     for (let index = 0; index < form.actions.length; index += 1) {
       const action = form.actions[index];
-      if (action.type === "email") {
+      if (action.type === "email" && action.recipientFileName) {
+        if (!Array.isArray(action.recipientEmails) || action.recipientEmails.length < 1 || action.recipientEmails.length > 5000) {
+          setError("Upload a recipient file with 1 to 5,000 valid unique email addresses.");
+          return null;
+        }
+      } else if (action.type === "email") {
         const emailVal = (action.recipientEmail || "").trim();
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailVal) && !/\{\{.+\}\}/.test(emailVal)) {
           setError("Enter a valid recipient email for every Email step.");
           return null;
         }
-        if (!(action.message || "").trim()) {
-          setError("Add a message for every Email step.");
-          return null;
-        }
+      }
+      if (action.type === "email" && !(action.message || "").trim()) {
+        setError("Add a message for every Email step.");
+        return null;
       }
       if (action.type === "call") {
         const phoneVal = (action.recipientPhone || "").trim();
         if (!/^\+[1-9]\d{7,14}$/.test(phoneVal) && !/\{\{.+\}\}/.test(phoneVal)) {
           setError("Enter an international phone number (e.g. +14155552671) for every Call step.");
+          return null;
+        }
+      }
+      if (action.type === "sms") {
+        const phoneVal = (action.recipientPhone || "").trim();
+        if (!/^\+[1-9]\d{7,14}$/.test(phoneVal) && !/\{\{.+\}\}/.test(phoneVal)) {
+          setError("Enter an international phone number (e.g. +919876543210) for every SMS step.");
+          return null;
+        }
+        if (!(action.smsTemplateId || "").trim()) {
+          setError("Enter the approved MSG91 template ID for every SMS step.");
+          return null;
+        }
+        try {
+          const variables = JSON.parse(action.smsVariablesJson || "{}");
+          if (!variables || typeof variables !== "object" || Array.isArray(variables) || Object.entries(variables).some(([key, value]) => !/^VAR\d{1,2}$/i.test(key) || !["string", "number", "boolean"].includes(typeof value))) throw new Error();
+        } catch {
+          setError("SMS template variables must be a JSON object using names such as VAR1 and VAR2.");
           return null;
         }
       }
@@ -1630,12 +1761,23 @@ function App() {
       delete saveInput.tagsText;
       delete saveInput._includeTrigger;
       if (templateMode) {
-        const { data } = await api.post("/templates", saveInput);
+        const data = templateWithoutRuntimeFields({
+          ...saveInput,
+          id: `local-${crypto.randomUUID()}`,
+          workspace: activeWorkspace.id,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        });
         if (generation !== sessionGenerationRef.current) return data;
-        setCustomTemplates((items) => [data, ...items.filter((item) => item.id !== data.id)]);
+        const nextTemplates = [data, ...customTemplates.filter((item) => item.id !== data.id)];
+        if (!writeLocalCustomTemplates(user?.id, nextTemplates)) {
+          setError("Could not save this template in this browser. Check available browser storage and try again.");
+          return null;
+        }
+        setCustomTemplates(nextTemplates);
         setEditing(null);
         setTemplateMode(false);
-        setTemplatesMessage(`Template “${data.name}” created.`);
+        setTemplatesMessage(`Template “${data.name}” saved in this browser.`);
         setWorkflowTemplateMessage("");
         setActivePage("templates");
         return data;
@@ -1747,22 +1889,25 @@ function App() {
     setWorkflowTemplateBusy(true);
     setWorkflowTemplateMessage("");
     try {
-      const { data } = await api.post(`/templates/from-workflow/${workflowForTemplate._id}`, {
-        workspaceId: activeWorkspace.id,
+      const data = templateWithoutRuntimeFields({
+        ...workflowForTemplate,
+        id: `local-${crypto.randomUUID()}`,
+        workspace: activeWorkspace.id,
+        sourceWorkflow: workflowForTemplate._id || null,
+        tags: workflowForTemplate.tags || [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
       });
-      setCustomTemplates((items) => [data, ...items.filter((item) => item.id !== data.id)]);
-      setTemplatesMessage(`Template “${data.name}” created from “${workflowForTemplate.name}”.`);
+      const nextTemplates = [data, ...customTemplates.filter((item) => item.id !== data.id)];
+      if (!writeLocalCustomTemplates(user?.id, nextTemplates)) {
+        setWorkflowTemplateMessage("Could not save this template in this browser. Check available browser storage and try again.");
+        return;
+      }
+      setCustomTemplates(nextTemplates);
+      setTemplatesMessage(`Template “${data.name}” saved in this browser.`);
       setWorkflowForTemplate(null);
       setActivePage("templates");
     } catch (requestError) {
-      if (requestError.response?.status === 401) {
-        setUser(null);
-        setAuthMode("login");
-        setWorkflows([]);
-        setCustomTemplates([]);
-        setWorkflowForTemplate(null);
-        return;
-      }
       setWorkflowTemplateMessage(friendlyError(requestError));
     } finally {
       setWorkflowTemplateBusy(false);
@@ -1988,7 +2133,12 @@ function App() {
                 <h1>Workflow Templates</h1>
                 <p className="page-subtitle">Pick a ready-made template or create your own reusable template, then customize it in the Editor, Evaluator, and Executioner.</p>
               </div>
-              {activeWorkspace?.isOwner && <button className="secondary-button" onClick={openCreateTemplate}><Plus size={15} />Create template</button>}
+              {activeWorkspace?.isOwner && <div className="template-transfer-actions">
+                <input ref={templateImportRef} type="file" accept="application/json,.json" className="template-import-input" onChange={importCustomTemplates} />
+                <button type="button" className="secondary-button" onClick={() => templateImportRef.current?.click()}>Import JSON</button>
+                <button type="button" className="secondary-button" onClick={exportCustomTemplates} disabled={!customTemplates.length}>Export JSON</button>
+                <button className="primary-button" onClick={openCreateTemplate}><Plus size={15} />Create template</button>
+              </div>}
             </section>
             {templatesMessage && <div className="workspace-success template-notice" role="status">{templatesMessage}</div>}
             <div className="templates-grid">
@@ -2147,7 +2297,7 @@ function App() {
                     {form.triggerMode === "chat" && <p className="timezone-note">Save and activate this workflow, then use Chat from the Workflows list. Steps can read <code>{"{{trigger.message}}"}</code> and <code>{"{{trigger.sessionId}}"}</code>.</p>}
                   </div>
                   <section className="actions-builder" aria-label="Workflow actions">
-                    <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Chain AI, AI Agent, HTTP Request, Condition, Delay, Data Table, Email, and Call steps in order.</p></div><span>{form.actions.length} added</span></div>
+                    <div className="actions-builder-heading"><div><h3>Choose functionality</h3><p>Chain AI, AI Agent, HTTP Request, Condition, Delay, Data Table, Email, SMS, and Call steps in order.</p></div><span>{form.actions.length} added</span></div>
                     {form.actions.length > 0 && <div className="action-cards">
                       {form.actions.map((action) => (
                         <article className={`action-card action-card-${action.type}`} key={action.clientKey}>
@@ -2157,13 +2307,33 @@ function App() {
                             <button type="button" className="remove-action" onClick={() => removeAction(action.clientKey)} aria-label={`Remove ${action.type} action`} title="Remove action"><Trash2 size={15} /></button>
                           </div>
                           {action.type === "email" ? <>
-                            <label className="form-label">Recipient email<input type="email" required maxLength={254} value={action.recipientEmail} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder="ayush@example.com" /></label>
+                            <label className="form-label">Recipient email<input type="email" required maxLength={254} disabled={Boolean(action.recipientFileName)} value={action.recipientEmail || ""} onChange={(event) => updateAction(action.clientKey, { recipientEmail: event.target.value })} placeholder={action.recipientFileName ? "Disabled while a recipient file is attached" : "ayush@example.com"} /></label>
+                            <div className="email-recipient-upload">
+                              <label className="form-label">Recipient file <small>OPTIONAL · CSV OR EXCEL</small><input type="file" accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" onChange={async (event) => {
+                                const file = event.target.files?.[0];
+                                event.target.value = "";
+                                if (!file) return;
+                                try {
+                                  setError("");
+                                  const parsed = await readEmailRecipientFile(file);
+                                  updateAction(action.clientKey, { recipientEmail: "", recipientFileName: file.name, recipientEmails: parsed.recipients, recipientImportIssues: parsed.issues, recipientFileWarning: parsed.warning });
+                                } catch (error) {
+                                  setError(error.message || "Could not read this recipient file.");
+                                }
+                              }} /></label>
+                              {action.recipientFileName && <div className="email-recipient-file-summary"><span><strong>{action.recipientFileName}</strong><small>{action.recipientEmails?.length || 0} valid unique · {action.recipientImportIssues?.length || 0} invalid or duplicate</small>{action.recipientFileWarning && <small className="email-recipient-file-warning">{action.recipientFileWarning}</small>}</span><button type="button" className="row-action delete-action" onClick={() => updateAction(action.clientKey, { recipientFileName: "", recipientEmails: [], recipientImportIssues: [], recipientFileWarning: "" })}>Remove file</button></div>}
+                            </div>
                             <label className="form-label">Subject<input required maxLength={160} value={action.subject} onChange={(event) => updateAction(action.clientKey, { subject: event.target.value })} placeholder="Workflow reminder" /></label>
                             <label className="form-label">Email message<textarea required maxLength={1000} rows={3} value={action.message} onChange={(event) => updateAction(action.clientKey, { message: event.target.value })} placeholder="Write the email message (supports {{ai_output}}, {{http.body}}, {{var.KEY}})" /></label>
                             <label className="setting-toggle force-send-toggle">
                               <span><strong>Force send</strong><small>Send even when a referenced variable is missing or empty.</small></span>
                               <input type="checkbox" checked={Boolean(action.forceSend)} onChange={(event) => updateAction(action.clientKey, { forceSend: event.target.checked })} />
                             </label>
+                          </> : action.type === "sms" ? <>
+                            <label className="form-label">Recipient phone<input type="tel" required maxLength={16} value={action.recipientPhone || ""} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+919876543210" /></label>
+                            <label className="form-label">MSG91 approved template ID<input required maxLength={100} value={action.smsTemplateId || ""} onChange={(event) => updateAction(action.clientKey, { smsTemplateId: event.target.value })} placeholder="Enter the DLT approved template ID" /></label>
+                            <label className="form-label">Template variables JSON<textarea rows={3} maxLength={5000} value={action.smsVariablesJson || "{}"} onChange={(event) => updateAction(action.clientKey, { smsVariablesJson: event.target.value })} placeholder='{"VAR1":"{{ai_output}}","VAR2":"Ayush"}' /></label>
+                            <small className="field-hint action-config-hint">Create and approve the message template in MSG91 first. Match its variables exactly (VAR1, VAR2…). MSG91 credentials stay on the backend.</small>
                           </> : action.type === "call" ? <>
                             <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
                             <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
@@ -2214,6 +2384,7 @@ function App() {
                       <button type="button" className="add-action-button" onClick={() => addAction("table")}><Table2 size={15} />Add Data Table</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("value")}><Database size={15} />Add Store Value</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add Email</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("sms")}><MessageSquare size={15} />Add SMS</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("call")}><Phone size={15} />Add Call</button>
                     </div>
                   </section>
@@ -2391,7 +2562,9 @@ function App() {
 function NodeTestDialog({ state, onChange, onClose, onRun }) {
   const action = state.action;
   const label = actionLabel(action.type);
-  const runLabel = action.type === "email" ? "Send test email"
+  const runLabel = action.type === "email" && action.recipientFileName ? "Validate recipient list"
+    : action.type === "email" ? "Send test email"
+    : action.type === "sms" ? "Send test SMS"
     : action.type === "call" ? "Prepare call test"
       : action.type === "http" ? "Send test request"
         : action.type === "agent" ? "Test agent"
@@ -2402,7 +2575,9 @@ function NodeTestDialog({ state, onChange, onClose, onRun }) {
     <div className="modal-backdrop account-modal-backdrop node-test-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !state.busy) onClose(); }}>
       <section className="modal node-test-modal" role="dialog" aria-modal="true" aria-labelledby="node-test-title">
         <div className="modal-heading"><div><span className="modal-kicker">EVALUATOR · STEP TEST</span><h2 id="node-test-title">Test {label}</h2><p className="modal-description">This runs only this step with its current settings. It does not run the rest of the workflow.</p></div><button type="button" className="icon-button" onClick={onClose} disabled={state.busy} aria-label="Close test dialog"><X size={18} /></button></div>
-        {action.type === "email" && <div className="node-test-notice">This sends a real email to <strong>{action.recipientEmail || "the configured recipient"}</strong>.{action.forceSend ? " Force send is on, so missing message or subject variables will be sent as blank text." : " Missing variables will stop the test email from sending."}</div>}
+        {action.type === "email" && action.recipientFileName && <div className="node-test-notice">This checks the uploaded file and the email address format only. It will not send any messages. Address format checks cannot guarantee that a mailbox exists or accepts email.</div>}
+        {action.type === "email" && !action.recipientFileName && <div className="node-test-notice">This sends a real email to <strong>{action.recipientEmail || "the configured recipient"}</strong>.{action.forceSend ? " Force send is on, so missing message or subject variables will be sent as blank text." : " Missing variables will stop the test email from sending."}</div>}
+        {action.type === "sms" && <div className="node-test-notice">This sends a real SMS to <strong>{action.recipientPhone || "the configured recipient"}</strong> through MSG91. Provider credits will be used, and the provider template must already be approved.</div>}
         {action.type === "http" && <div className="node-test-notice">This sends a real {action.httpMethod || "GET"} request to the configured endpoint. Non-GET requests may change data there.</div>}
         {action.type === "ai" && <div className="node-test-notice">This sends the configured input to your selected AI provider. Provider usage may count toward its API limits or charges.</div>}
         {action.type === "agent" && <div className="node-test-notice">This runs the Agent with its configured tools. It may call the AI provider and external or workspace tools, which can change data. Buffer memory is not saved during a step test.</div>}
@@ -2412,7 +2587,7 @@ function NodeTestDialog({ state, onChange, onClose, onRun }) {
         {action.type === "value" && action.valueOperation !== "get" && <div className="node-test-notice">This previews the stored-value change. Testing does not change workspace data.</div>}
         <label className="form-label node-test-input-label">Sample previous-step output / trigger input<textarea rows={4} maxLength={15000} value={state.sampleInput} onChange={(event) => onChange({ sampleInput: event.target.value, result: null, error: "" })} placeholder="Enter sample data for this step" /></label>
         {state.error && <div className="settings-error" role="alert">{state.error}</div>}
-        {state.result && <div className="node-test-result" role="status"><div className="node-test-result-heading"><strong>{state.result.status}</strong><small>{Number.isFinite(state.result.durationMs) ? `${state.result.durationMs} ms · ` : ""}test only</small></div><AssistantMessageContent content={state.result.output} /><AgentToolTrace trace={state.result.toolTrace} />{state.result.launchUrl && <a className="primary-button node-test-launch" href={state.result.launchUrl}><Phone size={14} />Open phone app</a>}</div>}
+        {state.result && <div className={`node-test-result ${state.result.status === "Warning" ? "node-test-result-warning" : ""}`} role="status"><div className="node-test-result-heading"><strong>{state.result.status}</strong><small>{Number.isFinite(state.result.durationMs) ? `${state.result.durationMs} ms · ` : ""}test only</small></div><AssistantMessageContent content={state.result.output} /><AgentToolTrace trace={state.result.toolTrace} />{state.result.launchUrl && <a className="primary-button node-test-launch" href={state.result.launchUrl}><Phone size={14} />Open phone app</a>}</div>}
         <div className="modal-actions"><button type="button" className="secondary-button" onClick={onClose} disabled={state.busy}>Close</button><button type="button" className="primary-button" onClick={onRun} disabled={state.busy}>{state.busy ? "Testing…" : runLabel}</button></div>
       </section>
     </div>

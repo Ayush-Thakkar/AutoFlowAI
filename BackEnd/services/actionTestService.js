@@ -5,12 +5,14 @@ const { runHttpAction } = require("./httpActionService");
 const { evaluateCondition } = require("./workflowExecutionService");
 const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
 const DataTable = require("../models/DataTable");
+const { isSmsConfigured, sendSmsAction } = require("./smsService");
 
-const ALLOWED_ACTIONS = new Set(["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]);
+const ALLOWED_ACTIONS = new Set(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]);
 
 function summarizeTestedStep(action) {
   if (!action) return "";
   if (action.type === "email") return action.recipientEmail || action.subject || "Email step";
+  if (action.type === "sms") return action.recipientPhone || "SMS step";
   if (action.type === "call") return action.recipientPhone || "Phone call step";
   if (action.type === "ai") return `AI · ${action.aiMode || "summarize"}`;
   if (action.type === "agent") return `AI Agent · ${action.agentModel || "default model"}`;
@@ -54,6 +56,41 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
   let toolTrace = [];
 
   if (action.type === "email") {
+    if (action.recipientFileName) {
+      const recipients = Array.isArray(action.recipientEmails) ? action.recipientEmails : [];
+      const seen = new Set();
+      const errors = Array.isArray(action.recipientImportIssues) ? action.recipientImportIssues : [];
+      if (!/\.(csv|xlsx|xls)$/i.test(String(action.recipientFileName))) throw Object.assign(new Error("Use a .csv, .xlsx, or .xls recipient file."), { status: 400 });
+      let invalidRecipient = recipients.length > 5000;
+      for (const email of recipients) {
+        const normalized = String(email).toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) || seen.has(normalized)) {
+          invalidRecipient = true;
+          break;
+        }
+        seen.add(normalized);
+      }
+      if (invalidRecipient) {
+        throw Object.assign(new Error("The uploaded recipient list has invalid or duplicate addresses. Upload it again so AutoFlowAI can validate the rows."), { status: 400 });
+      }
+      const lines = [
+        `File format: ${String(action.recipientFileName).split(".").pop().toUpperCase()} — readable`,
+        `Valid unique email addresses: ${recipients.length}`,
+        `Invalid or duplicate rows: ${errors.length}`,
+        "No email was sent during this test.",
+        "A valid format does not guarantee that the mailbox exists or accepts the message; SMTP/provider rejections can still happen during a real run.",
+      ];
+      if (action.recipientFileWarning) lines.push(`Warning: ${action.recipientFileWarning}`);
+      if (errors.length) {
+        lines.push("Rows skipped from the real send:");
+        for (const item of errors.slice(0, 25)) lines.push(`Row ${item.row || "?"}: ${item.email || "(blank)"} — ${item.reason || "Invalid email address"}`);
+        if (errors.length > 25) lines.push(`…and ${errors.length - 25} more invalid or duplicate rows.`);
+      }
+      if (!recipients.length) lines.push("Warning: there are no valid recipients to send to.");
+      status = errors.length || !recipients.length || action.recipientFileWarning ? "Warning" : "Ready";
+      output = lines.join("\n");
+      return { test: true, type: action.type, status, output, durationMs: Date.now() - startedAt };
+    }
     assertEmailVariablesResolved(action, context);
     const renderedRecipient = renderVariables(String(action.recipientEmail || "").trim(), context);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(renderedRecipient)) {
@@ -76,6 +113,16 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
     await sendEmailAction(renderedAction, { name: workflowName });
     output = `Test email sent to ${renderedAction.recipientEmail}.`;
     status = "Sent";
+  } else if (action.type === "sms") {
+    if (!isSmsConfigured()) throw new Error("SMS is not configured. Add MSG91_AUTH_KEY to the backend environment.");
+    const renderedAction = {
+      ...action,
+      recipientPhone: renderVariables(String(action.recipientPhone || "").trim(), context),
+      smsTemplateId: renderVariables(String(action.smsTemplateId || "").trim(), context),
+    };
+    await sendSmsAction(renderedAction, { context });
+    status = "Sent";
+    output = `Test SMS accepted by MSG91 for ${renderedAction.recipientPhone}. Provider delivery may take a short time.`;
   } else if (action.type === "call") {
     const phone = renderVariables(String(action.recipientPhone || "").trim(), context);
     if (!/^\+[1-9]\d{7,14}$/.test(phone)) {

@@ -106,9 +106,11 @@ function buildVisualGraphForActions(triggerMode, triggerAt, recurrence, timeZone
 }
 
 const actionSchema = (z) => z.object({
-  type: z.enum(["email", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]),
+  type: z.enum(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]),
   recipientEmail: z.string().optional().default(""),
   recipientPhone: z.string().optional().default(""),
+  smsTemplateId: z.string().max(100).optional().default(""),
+  smsVariablesJson: z.string().max(5000).optional().default("{}"),
   subject: z.string().max(160).optional().default(""),
   message: z.string().max(1000).optional().default(""),
   forceSend: z.boolean().optional().default(false),
@@ -307,7 +309,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
 
   const createWorkflowTool = tool({
     name: "create_workflow",
-    description: "Create a workflow in the user's selected owned workspace. Supports email, call, ai, agent (tool-using AI Agent), http, condition, delay, table, and stored-value steps with manual, schedule, webhook, and chat (On Chat Message Received) trigger modes. Defaults to Paused unless the user explicitly asks to activate it.",
+    description: "Create a workflow in the user's selected owned workspace. Supports email, SMS (MSG91; requires the user-provided approved template ID and VAR variables), call, ai, agent (tool-using AI Agent), http, condition, delay, table, and stored-value steps with manual, schedule, webhook, and chat (On Chat Message Received) trigger modes. Defaults to Paused unless the user explicitly asks to activate it.",
     parameters: z.object({
       name: z.string().min(1).max(100),
       description: z.string().max(500).optional().default(""),
@@ -722,8 +724,8 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
       "Never guess facts about the user's account, workflows, run history, variables, or tables—always call the relevant tool first.",
       "Only claim that an operation succeeded when its tool returns a success result. If a tool reports an error, clearly report the failure and do not imply the change was made.",
       "For general questions, distinguish established information from estimates. You do not have live web access; say so when an answer depends on current external facts instead of inventing an up-to-date answer.",
-      "Do not infer that an email was delivered, a phone call was placed, or a remote HTTP change succeeded beyond the exact result returned by the relevant tool.",
-      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email (forceSend=true bypasses the unresolved-variable check; the default blocks sending if a referenced variable is missing or empty), call, table (including append_many), and value (set/get/delete). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
+      "Do not infer that an email or SMS was delivered, a phone call was placed, or a remote HTTP change succeeded beyond the exact result returned by the relevant tool.",
+      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email (forceSend=true bypasses the unresolved-variable check; the default blocks sending if a referenced variable is missing or empty), SMS (must use a user-provided approved MSG91 template ID and optional VAR1/VAR2 JSON; never invent a template ID), call, table (including append_many), and value (set/get/delete). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
       "Dynamic variables supported in steps: {{ai_output}}, {{agent_output}}, {{http.body}}, {{http.status}}, {{trigger.payload}}, {{trigger.message}}, {{trigger.sessionId}}, {{trigger.type}}, {{last_output}}, {{workflow.name}}, {{var.KEY}}, {{cred.ALIAS}}, {{table.SLUG}}.",
       "Never expose or ask for raw secret credentials or passwords; refer to credentials by {{cred.alias}}.",
       "Keep replies clear, well-structured with short headings, **bold** key values, and concise bullet lists.",
