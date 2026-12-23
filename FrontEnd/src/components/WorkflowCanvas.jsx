@@ -249,10 +249,12 @@ function CanvasInner({
   const onNodesChange = useCallback((changes) => {
     if (readOnly) return;
     const nextNodes = new NodeChangeset(changes.toArray()).applyTo(nodes);
+    const remainingIds = new Set(nextNodes.map((node) => node.id));
+    const nextEdges = edges.filter((edge) => remainingIds.has(edge.source) && remainingIds.has(edge.target));
     if (nodes.some(isTriggerNodeLike) && !nextNodes.some(isTriggerNodeLike)) {
       onFormMetaChange({ triggerMode: "manual", triggerAt: "", recurrence: "once" });
     }
-    onGraphChange(nextNodes, edges);
+    onGraphChange(nextNodes, nextEdges);
   }, [nodes, edges, onGraphChange, onFormMetaChange, readOnly]);
 
   const onEdgesChange = useCallback((changes) => {

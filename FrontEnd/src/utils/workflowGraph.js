@@ -160,12 +160,13 @@ export function buildGraphFromForm(form, options = {}) {
         },
       };
     });
+    const nodeIds = new Set(nodes.map((node) => node.id));
     const edges = (savedEdges || []).map((edge) => ({
       ...edge,
       source: idMap.get(edge.source) || edge.source,
       target: idMap.get(edge.target) || edge.target,
       markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16 },
-    }));
+    })).filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
     return { nodes, edges };
   }
 

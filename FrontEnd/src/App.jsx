@@ -1563,6 +1563,8 @@ function App() {
   }
 
   function handleCanvasChange(nextNodes, nextEdges) {
+    const nodeIds = new Set(nextNodes.map((node) => node.id));
+    nextEdges = nextEdges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
     setCanvasNodes(nextNodes);
     setCanvasEdges(nextEdges);
     const orderedActions = extractOrderedActions(nextNodes, nextEdges);
