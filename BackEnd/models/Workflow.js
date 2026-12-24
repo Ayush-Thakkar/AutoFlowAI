@@ -3,7 +3,7 @@ const mongoose = require("mongoose");
 const workflowActionSchema = new mongoose.Schema({
   type: {
     type: String,
-    enum: ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"],
+    enum: ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"],
     required: true,
   },
   recipientEmail: { type: String, trim: true, lowercase: true, default: "" },
@@ -25,6 +25,9 @@ const workflowActionSchema = new mongoose.Schema({
   },
   aiPrompt: { type: String, trim: true, maxlength: 1000, default: "" },
   aiInput: { type: String, trim: true, maxlength: 15000, default: "" },
+  aiDocumentWarning: { type: String, trim: true, maxlength: 240, default: "" },
+  aiOutputFormat: { type: String, enum: ["text", "rows"], default: "text" },
+  sheetName: { type: String, trim: true, maxlength: 80, default: "" },
   agentModel: { type: String, trim: true, maxlength: 120, default: "" },
   agentInstructions: { type: String, trim: true, maxlength: 4000, default: "" },
   agentInput: { type: String, trim: true, maxlength: 15000, default: "" },

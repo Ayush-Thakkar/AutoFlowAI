@@ -8,7 +8,7 @@ const nodeTestExecutionSchema = new mongoose.Schema(
     workflowName: { type: String, trim: true, maxlength: 100, default: "Workflow draft" },
     actionType: {
       type: String,
-      enum: ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"],
+      enum: ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"],
       required: true,
     },
     stepSummary: { type: String, trim: true, maxlength: 240, default: "" },

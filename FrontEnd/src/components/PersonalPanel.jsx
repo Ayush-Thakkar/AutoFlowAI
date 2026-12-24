@@ -35,6 +35,11 @@ export default function PersonalPanel({
   nodeExecutions,
   variables,
   tables,
+  spreadsheets = [],
+  onDownloadSpreadsheet,
+  onDeleteSpreadsheet,
+  onReadSpreadsheet,
+  onSaveSpreadsheet,
   autofixCandidates,
   personalBusy,
   personalError,
@@ -57,6 +62,37 @@ export default function PersonalPanel({
   formatDateTime,
 }) {
   const [copiedKey, setCopiedKey] = useState("");
+  const [sheetEditor, setSheetEditor] = useState(null);
+  const [sheetCellTypes, setSheetCellTypes] = useState({});
+  const [sheetError, setSheetError] = useState("");
+
+  async function openSheet(id) {
+    setSheetError("");
+    try {
+      const sheet = await onReadSpreadsheet(id);
+      setSheetCellTypes(Object.fromEntries(sheet.rows.flatMap(row => Object.entries(row).map(([key, value]) => [key, typeof value]))));
+      setSheetEditor(sheet);
+    }
+    catch (error) { setSheetError(error.message); }
+  }
+  async function saveSheet() {
+    if (sheetEditor.rows.some(row => Object.entries(row).some(([key, value]) =>
+      sheetCellTypes[key] === "number" && (typeof value !== "number" || !Number.isFinite(value))))) {
+      setSheetError("Enter a valid number in each numeric cell before saving.");
+      return;
+    }
+    try { await onSaveSpreadsheet(sheetEditor._id, sheetEditor.rows); setSheetEditor(null); setSheetError(""); }
+    catch (error) { setSheetError(error.response?.data?.message || error.message); }
+  }
+  function editCell(index, key, value) {
+    setSheetEditor(current => ({ ...current, rows: current.rows.map((row, i) => i === index ? { ...row, [key]: value } : row) }));
+  }
+  function addSheetRow() {
+    setSheetEditor(current => ({
+      ...current,
+      rows: [...current.rows, Object.fromEntries([...new Set(current.rows.flatMap(row => Object.keys(row)))].map(key => [key, ""]))],
+    }));
+  }
   const [credForm, setCredForm] = useState({
     name: "",
     platform: "",
@@ -186,6 +222,7 @@ export default function PersonalPanel({
     { id: "executions", label: "Executions", icon: History },
     { id: "variables", label: "Variables", icon: VariableIcon },
     { id: "tables", label: "Data Tables", icon: Database },
+    { id: "spreadsheets", label: "Spreadsheets", icon: Database },
     { id: "agents", label: "Agents", icon: Bot },
     { id: "autofix", label: "Autofix", icon: Wrench },
   ];
@@ -534,6 +571,47 @@ export default function PersonalPanel({
               })
             )}
           </div>
+        </section>
+      )}
+
+      {activeTab === "spreadsheets" && (
+        <section className="workflow-section personal-card">
+          <h2>Spreadsheets</h2>
+          <p>Files created by Spreadsheet steps can be downloaded as Excel or CSV.</p>
+          {!spreadsheets.length && <p>No spreadsheets yet. Run a workflow with a Spreadsheet step.</p>}
+          {spreadsheets.map(sheet => (
+            <div className="personal-row-actions" key={sheet._id}>
+              <strong>{sheet.name} ({sheet.rowCount} rows)</strong>
+              <button type="button" className="secondary-button" onClick={() => openSheet(sheet._id)}>Edit cells</button>
+              <button type="button" className="secondary-button" onClick={() => onDownloadSpreadsheet(sheet._id, "xlsx", sheet.name)}>Excel</button>
+              <button type="button" className="secondary-button" onClick={() => onDownloadSpreadsheet(sheet._id, "csv", sheet.name)}>CSV</button>
+              <button type="button" className="row-action delete-action" onClick={() => onDeleteSpreadsheet(sheet._id)}>Delete</button>
+            </div>
+          ))}
+          {sheetError && <p role="alert">{sheetError}</p>}
+          {sheetEditor && <div className="personal-table-body">
+            <h3>{sheetEditor.name}</h3>
+            <div style={{ overflowX: "auto" }}><table><thead><tr>
+              {[...new Set(sheetEditor.rows.flatMap(row => Object.keys(row)))].map(key => <th key={key}>{key}</th>)}
+            </tr></thead><tbody>{sheetEditor.rows.map((row, index) => <tr key={index}>
+              {[...new Set(sheetEditor.rows.flatMap(item => Object.keys(item)))].map(key => <td key={key}>
+                {sheetCellTypes[key] === "boolean" ? (
+                  <select aria-label={key + " row " + (index + 1)} value={String(row[key])} onChange={event => editCell(index, key, event.target.value === "true")}>
+                    <option value="true">True</option><option value="false">False</option>
+                  </select>
+                ) : (
+                  <input aria-label={key + " row " + (index + 1)} type={sheetCellTypes[key] === "number" ? "number" : "text"}
+                    value={String(row[key] ?? "")} onChange={event => {
+                      const value = event.target.value;
+                      editCell(index, key, sheetCellTypes[key] === "number" && value !== "" ? Number(value) : value);
+                    }} />
+                )}
+              </td>)}
+            </tr>)}</tbody></table></div>
+            <button type="button" className="secondary-button" disabled={sheetEditor.rows.length >= 100} onClick={addSheetRow}>Add row</button>
+            <button type="button" className="primary-button" onClick={saveSheet}>Save cells</button>
+            <button type="button" className="secondary-button" onClick={() => setSheetEditor(null)}>Cancel</button>
+          </div>}
         </section>
       )}
 

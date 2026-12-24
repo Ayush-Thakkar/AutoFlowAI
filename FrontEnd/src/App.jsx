@@ -3,6 +3,7 @@ import axios from "axios";
 import logo from "../Logo.png";
 import AssistantMessageContent from "./components/AssistantMessageContent.jsx";
 import { readEmailRecipientFile } from "./utils/emailRecipientFile.js";
+import { extractAiDocument } from "./utils/documentUpload.js";
 const LandingPage = lazy(() => import("./components/LandingPage.jsx"));
 const WorkflowCanvas = lazy(() => import("./components/WorkflowCanvas.jsx"));
 const PersonalPanel = lazy(() => import("./components/PersonalPanel.jsx"));
@@ -79,6 +80,7 @@ function actionLabel(type) {
   if (type === "http") return "HTTP";
   if (type === "condition") return "Filter";
   if (type === "delay") return "Delay";
+  if (type === "sheet") return "Spreadsheet";
   if (type === "table") return "Data Table";
   if (type === "value") return "Stored Value";
   return type;
@@ -93,7 +95,7 @@ function ActionIcon({ type, size = 11 }) {
   if (type === "http") return <Globe size={size} />;
   if (type === "condition") return <GitBranch size={size} />;
   if (type === "delay") return <Hourglass size={size} />;
-  if (type === "table") return <Table2 size={size} />;
+  if (type === "table" || type === "sheet") return <Table2 size={size} />;
   if (type === "value") return <Database size={size} />;
   return <WorkflowIcon size={size} />;
 }
@@ -236,6 +238,7 @@ function App() {
   const [activePage, setActivePage] = useState("workflows");
   const [builderTab, setBuilderTab] = useState("editor");
   const [personalTab, setPersonalTab] = useState("credentials");
+  const [spreadsheets, setSpreadsheets] = useState([]);
   const [personalBusy, setPersonalBusy] = useState(false);
   const [personalError, setPersonalError] = useState("");
   const [personalMessage, setPersonalMessage] = useState("");
@@ -609,6 +612,9 @@ function App() {
       } else if (tab === "tables") {
         const { data } = await api.get("/personal/tables");
         if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setTables(data || []);
+      } else if (tab === "spreadsheets") {
+        const { data } = await api.get("/personal/spreadsheets");
+        if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setSpreadsheets(data || []);
       } else if (tab === "autofix") {
         const { data } = await api.get("/personal/autofix");
         if (requestId === personalTabLoadRef.current && generation === sessionGenerationRef.current) setAutofixCandidates(data || []);
@@ -1562,6 +1568,47 @@ function App() {
     });
   }
 
+  async function uploadFormDocument(event, clientKey) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const { text, truncated } = await extractAiDocument(file);
+      updateAction(clientKey, { aiInput: text, aiDocumentWarning: truncated ? "Document exceeded 15,000 characters. Only the first 15,000 characters were imported." : "" });
+      if (truncated) setError("Document input was limited to 15,000 characters.");
+    } catch (error) { setError(error.message); }
+  }
+
+  async function downloadSpreadsheet(id, format, name) {
+    try {
+      const response = await api.get("/personal/spreadsheets/" + id + "/download?format=" + format, { responseType: "blob" });
+      const url = URL.createObjectURL(response.data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (name || "spreadsheet").replace(/[^a-z0-9_-]/gi, "_") + "." + format;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) { setPersonalError(friendlyError(error)); }
+  }
+
+  async function deleteSpreadsheet(id) {
+    try {
+      await api.delete("/personal/spreadsheets/" + id);
+      await loadPersonalTab("spreadsheets");
+    } catch (error) { setPersonalError(friendlyError(error)); }
+  }
+
+  async function readSpreadsheet(id) {
+    const { data } = await api.get("/personal/spreadsheets/" + id);
+    return data;
+  }
+
+  async function saveSpreadsheet(id, rows) {
+    const { data } = await api.put("/personal/spreadsheets/" + id, { rows });
+    await loadPersonalTab("spreadsheets");
+    return data;
+  }
+
   function handleCanvasChange(nextNodes, nextEdges) {
     const nodeIds = new Set(nextNodes.map((node) => node.id));
     nextEdges = nextEdges.filter((edge) => nodeIds.has(edge.source) && nodeIds.has(edge.target));
@@ -2189,6 +2236,11 @@ function App() {
               nodeExecutions={nodeExecutions}
               variables={variables}
               tables={tables}
+              spreadsheets={spreadsheets}
+              onDownloadSpreadsheet={downloadSpreadsheet}
+              onDeleteSpreadsheet={deleteSpreadsheet}
+              onReadSpreadsheet={readSpreadsheet}
+              onSaveSpreadsheet={saveSpreadsheet}
               autofixCandidates={autofixCandidates}
               personalBusy={personalBusy}
               personalError={personalError}
@@ -2344,6 +2396,9 @@ function App() {
                           </> : action.type === "ai" ? <>
                             <label className="form-label">Task mode<select value={action.aiMode || "summarize"} onChange={(event) => updateAction(action.clientKey, { aiMode: event.target.value })}><option value="summarize">Summarize text / document</option><option value="action_items">Extract action items</option><option value="classify">Classify / evaluate input</option><option value="custom">Custom AI prompt</option></select></label>
                             <label className="form-label">{action.aiMode === "custom" ? "Instruction prompt" : "Focus / criteria"}<input maxLength={1000} value={action.aiPrompt || ""} onChange={(event) => updateAction(action.clientKey, { aiPrompt: event.target.value })} placeholder="Optional instruction" /></label>
+                            <label className="form-label">Output format<select value={action.aiOutputFormat || "text"} onChange={(event) => updateAction(action.clientKey, { aiOutputFormat: event.target.value })}><option value="text">Text</option><option value="rows">Structured rows (JSON)</option></select></label>
+                            <label className="form-label">Load document or spreadsheet<input type="file" accept=".pdf,.docx,.csv,.xls,.xlsx,.txt,.md,.json,.log" onChange={(event) => uploadFormDocument(event, action.clientKey)} /></label>
+                            {action.aiDocumentWarning && <small className="field-hint" role="status">{action.aiDocumentWarning}</small>}
                             <label className="form-label">Input text / document<textarea maxLength={15000} rows={4} value={action.aiInput || ""} onChange={(event) => updateAction(action.clientKey, { aiInput: event.target.value })} placeholder="Paste text, or leave blank to use previous step / webhook payload..." /></label>
                           </> : action.type === "agent" ? <>
                             <label className="form-label">Chat model <small>OPTIONAL</small><input maxLength={120} value={action.agentModel || ""} onChange={(event) => updateAction(action.clientKey, { agentModel: event.target.value })} placeholder="Leave blank to use the server AI config" /></label>
@@ -2363,6 +2418,12 @@ function App() {
                             <label className="form-label">Check value from<select value={action.conditionSource || "last_output"} onChange={(event) => updateAction(action.clientKey, { conditionSource: event.target.value })}><option value="last_output">Previous step output</option><option value="ai_output">AI output</option><option value="agent_output">AI Agent output</option><option value="http_body">HTTP response</option><option value="trigger_payload">Webhook / chat payload</option></select></label>
                             <label className="form-label">Operator<select value={action.conditionOperator || "contains"} onChange={(event) => updateAction(action.clientKey, { conditionOperator: event.target.value })}><option value="contains">Contains text</option><option value="not_contains">Does not contain</option><option value="equals">Equals (exact)</option><option value="not_equals">Does not equal</option><option value="not_empty">Is not empty</option></select></label>
                             {action.conditionOperator !== "not_empty" && <label className="form-label">Match value<input maxLength={500} value={action.conditionValue || ""} onChange={(event) => updateAction(action.clientKey, { conditionValue: event.target.value })} placeholder="e.g. URGENT" /></label>}
+                          </> : action.type === "sheet" ? <>
+                            <label className="form-label">Spreadsheet name<input maxLength={80} value={action.sheetName || ""} onChange={(event) => updateAction(action.clientKey, { sheetName: event.target.value })} /></label>
+                            <label className="form-label">Row source<select value={["", "{{ai_output}}", "{{agent_output}}", "{{http.body}}", "{{last_output}}"].includes(action.tableRowData || "") ? action.tableRowData || "" : "custom"} onChange={event => updateAction(action.clientKey, { tableRowData: event.target.value })}>
+                              {action.tableRowData && !["{{ai_output}}", "{{agent_output}}", "{{http.body}}", "{{last_output}}"].includes(action.tableRowData) && <option value="custom" disabled>Custom source</option>}
+                              <option value="">Previous step</option><option value="{{ai_output}}">AI output</option><option value="{{agent_output}}">Agent output</option><option value="{{http.body}}">HTTP response</option><option value="{{last_output}}">Last output</option>
+                            </select></label>
                           </> : action.type === "table" ? <>
                             <label className="form-label">Data Table<select value={action.tableSlug || ""} onChange={(event) => updateAction(action.clientKey, { tableSlug: event.target.value })}><option value="">Select a Data Table…</option>{tables.map((t) => <option key={t.id} value={t.slug}>{t.name} ({t.slug})</option>)}</select></label>
                             <label className="form-label">Operation<select value={action.tableOperation || "read"} onChange={(event) => updateAction(action.clientKey, { tableOperation: event.target.value })}><option value="read">Read recent rows</option><option value="append">Append one row</option><option value="append_many">Append many rows (JSON array)</option></select></label>
@@ -2385,6 +2446,7 @@ function App() {
                       <button type="button" className="add-action-button" onClick={() => addAction("condition")}><GitBranch size={15} />Add Filter</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("delay")}><Hourglass size={15} />Add Delay</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("table")}><Table2 size={15} />Add Data Table</button>
+                      <button type="button" className="add-action-button" onClick={() => addAction("sheet")}><Table2 size={15} />Add Spreadsheet</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("value")}><Database size={15} />Add Store Value</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("email")}><Mail size={15} />Add Email</button>
                       <button type="button" className="add-action-button" onClick={() => addAction("sms")}><MessageSquare size={15} />Add SMS</button>

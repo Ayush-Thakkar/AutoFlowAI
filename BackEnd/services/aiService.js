@@ -47,6 +47,23 @@ function buildSystemInstruction(mode, customPrompt) {
   return `You summarize documents and notes into a clear, concise summary with key takeaways.${extra}`;
 }
 
+function parseAiRows(text) {
+  const cleaned = String(text || "").trim().replace(/^\x60\x60\x60(?:json)?\s*/i, "").replace(/\s*\x60\x60\x60$/, "");
+  let rows;
+  try { rows = JSON.parse(cleaned); }
+  catch { throw new Error("AI did not return valid JSON rows. Check the AI input and requested fields."); }
+  if (!Array.isArray(rows) || !rows.length || rows.length > 100 ||
+      rows.some(row => !row || typeof row !== "object" || Array.isArray(row) ||
+        Object.entries(row).some(([key, value]) =>
+          !/^[a-zA-Z][a-zA-Z0-9 _-]{0,59}$/.test(key) ||
+          ["constructor", "prototype"].includes(key) ||
+          !["string", "number", "boolean"].includes(typeof value) ||
+          (typeof value === "number" && !Number.isFinite(value)) || String(value).length > 2000))) {
+    throw new Error("Rows must contain 1 to 100 objects with simple column names and text, number or boolean values up to 2,000 characters.");
+  }
+  return rows;
+}
+
 function formatVariableValue(value) {
   if (value === undefined || value === null) return "";
   return typeof value === "string" ? value : JSON.stringify(value);
@@ -193,11 +210,11 @@ async function runAiAction(action, context = {}) {
     body: JSON.stringify({
       model,
       messages: [
-        { role: "system", content: buildSystemInstruction(mode, customPrompt) },
+        { role: "system", content: buildSystemInstruction(mode, customPrompt) + (action.aiOutputFormat === "rows" ? "\nReturn only a valid JSON array of 1 to 100 objects, one object per record. Use consistent field names and scalar values. No Markdown or commentary." : "") },
         { role: "user", content: userContent },
       ],
       temperature: 0.3,
-      max_tokens: 900,
+      max_tokens: action.aiOutputFormat === "rows" ? 4096 : 900,
     }),
   });
 
@@ -208,11 +225,14 @@ async function runAiAction(action, context = {}) {
   }
 
   const content = payload?.choices?.[0]?.message?.content;
+  if (payload?.choices?.[0]?.finish_reason === "length") {
+    throw new Error("AI output reached the model's token limit. Request fewer rows or shorten the input.");
+  }
   const output = typeof content === "string" ? content.trim() : "";
   if (!output) {
     throw new Error("The AI model returned an empty response.");
   }
-  return output;
+  return action.aiOutputFormat === "rows" ? JSON.stringify(parseAiRows(output)) : output;
 }
 
-module.exports = { runAiAction, renderVariables, renderVariablesForRecipient, findUnresolvedVariables, getAiConfig };
+module.exports = { runAiAction, renderVariables, renderVariablesForRecipient, findUnresolvedVariables, getAiConfig, parseAiRows };

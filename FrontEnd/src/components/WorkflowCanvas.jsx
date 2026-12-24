@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { AGENT_TOOL_OPTIONS, defaultActionData } from "../utils/workflowGraph.js";
 import { readEmailRecipientFile } from "../utils/emailRecipientFile.js";
+import { extractAiDocument } from "../utils/documentUpload.js";
 
 const NODE_META = {
   ai: { label: "AI Summarize", subtitle: "Summarize, extract, classify", icon: Sparkles },
@@ -44,6 +45,7 @@ const NODE_META = {
   condition: { label: "Condition (Filter)", subtitle: "Continue only if matched", icon: GitBranch },
   delay: { label: "Delay / Wait", subtitle: "Pause before next step", icon: Hourglass },
   table: { label: "Data Table", subtitle: "Read or append table row", icon: Table2 },
+  sheet: { label: "Spreadsheet", subtitle: "Create an Excel or CSV file", icon: Table2 },
   value: { label: "Store Value", subtitle: "Save and reuse one value", icon: Database },
   email: { label: "Send Email", subtitle: "Deliver via SMTP", icon: Mail },
   call: { label: "Phone Call", subtitle: "Windows Call Companion", icon: Phone },
@@ -512,24 +514,23 @@ function CanvasInner({
     });
   }
 
-  function handleTextFileUpload(event) {
+  async function handleTextFileUpload(event) {
     const file = event.target.files?.[0];
     if (!file) return;
     const targetNodeId = selectedNode?.id;
     if (!targetNodeId) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const text = typeof reader.result === "string" ? reader.result.slice(0, 15000) : "";
+    event.target.value = "";
+    try {
+      const { text, truncated } = await extractAiDocument(file);
+      setEmailUploadError(truncated ? "Document input was limited to 15,000 characters." : "");
       const { nodes: currentNodes, edges: currentEdges } = latestGraphRef.current;
       const targetNode = currentNodes.find((node) => node.id === targetNodeId);
       if (!targetNode || targetNode.type !== "actionNode") return;
       const nextNodes = currentNodes.map((node) =>
-        node.id === targetNodeId ? { ...node, data: { ...node.data, aiInput: text } } : node
+        node.id === targetNodeId ? { ...node, data: { ...node.data, aiInput: text, aiDocumentWarning: truncated ? "Document exceeded 15,000 characters. Only the first 15,000 characters were imported." : "" } } : node
       );
       onGraphChange(nextNodes, currentEdges);
-    };
-    reader.readAsText(file);
-    event.target.value = "";
+    } catch (error) { setEmailUploadError(error.message); }
   }
 
   const variableChips = [
@@ -928,6 +929,13 @@ function CanvasInner({
                   />
                 </label>
                 <label className="form-label">
+                  Output format
+                  <select value={selectedNode.data.aiOutputFormat || "text"} onChange={(event) => updateSelectedAction({ aiOutputFormat: event.target.value })}>
+                    <option value="text">Text</option><option value="rows">Structured rows (JSON)</option>
+                  </select>
+                  <small className="field-hint">Use structured rows before Data Table bulk append or Spreadsheet.</small>
+                </label>
+                <label className="form-label">
                   Input text / document
                   <textarea
                     maxLength={15000}
@@ -940,10 +948,10 @@ function CanvasInner({
                 <div className="variable-chips">
                   <label className="secondary-button inspector-upload-button">
                     <Upload size={14} />
-                    Load .txt / .md
+                    Load document or spreadsheet
                     <input
                       type="file"
-                      accept=".txt,.md,.csv,.json,.log"
+                      accept=".pdf,.docx,.csv,.xls,.xlsx,.txt,.md,.json,.log"
                       hidden
                       onChange={handleTextFileUpload}
                     />
@@ -959,8 +967,22 @@ function CanvasInner({
                     </button>
                   )}
                 </div>
+                {emailUploadError && <small className="field-hint">{emailUploadError}</small>}
+                {selectedNode.data.aiDocumentWarning && <small className="field-hint" role="status">{selectedNode.data.aiDocumentWarning}</small>}
               </>
             )}
+
+            {selectedNode.data.actionType === "sheet" && <>
+              <label className="form-label">Spreadsheet name<input maxLength={80} value={selectedNode.data.sheetName || ""} onChange={(event) => updateSelectedAction({ sheetName: event.target.value })} placeholder="e.g. Monthly sales" /></label>
+              <label className="form-label">Row source
+                <select value={["", "{{ai_output}}", "{{agent_output}}", "{{http.body}}", "{{last_output}}"].includes(selectedNode.data.tableRowData || "") ? selectedNode.data.tableRowData || "" : "custom"}
+                  onChange={event => updateSelectedAction({ tableRowData: event.target.value })}>
+                  {selectedNode.data.tableRowData && !["{{ai_output}}", "{{agent_output}}", "{{http.body}}", "{{last_output}}"].includes(selectedNode.data.tableRowData) && <option value="custom" disabled>Custom source</option>}
+                  <option value="">Previous step</option><option value="{{ai_output}}">AI output</option><option value="{{agent_output}}">Agent output</option><option value="{{http.body}}">HTTP response</option><option value="{{last_output}}">Last output</option>
+                </select>
+              </label>
+              <small className="field-hint">Choose a source containing structured rows.</small>
+            </>}
 
             {selectedNode.data.actionType === "agent" && (
               <>

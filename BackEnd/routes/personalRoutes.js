@@ -1,9 +1,16 @@
 const express = require("express");
 const requireAuth = require("../middleware/requireAuth");
 const personalController = require("../controllers/personalController");
+const documentController = require("../controllers/documentController");
 
 const router = express.Router();
 router.use(requireAuth);
+router.post("/documents/extract", documentController.extract);
+router.get("/spreadsheets", documentController.list);
+router.get("/spreadsheets/:id", documentController.get);
+router.put("/spreadsheets/:id", documentController.update);
+router.get("/spreadsheets/:id/download", documentController.download);
+router.delete("/spreadsheets/:id", documentController.remove);
 
 // Credentials
 router.get("/credentials", personalController.listCredentials);

@@ -1,5 +1,5 @@
 const { isEmailConfigured, assertEmailVariablesResolved, sendEmailAction } = require("./emailService");
-const { runAiAction, renderVariables } = require("./aiService");
+const { runAiAction, renderVariables, parseAiRows } = require("./aiService");
 const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
 const { evaluateCondition } = require("./workflowExecutionService");
@@ -7,7 +7,7 @@ const { loadPersonalContext, runTableAction, runValueAction } = require("./perso
 const DataTable = require("../models/DataTable");
 const { isSmsConfigured, sendSmsAction } = require("./smsService");
 
-const ALLOWED_ACTIONS = new Set(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]);
+const ALLOWED_ACTIONS = new Set(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"]);
 
 function summarizeTestedStep(action) {
   if (!action) return "";
@@ -195,6 +195,11 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
     }
     await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
     output = `The delay completed after ${seconds} second${seconds === 1 ? "" : "s"}.`;
+  } else if (action.type === "sheet") {
+    const input = String(action.tableRowData || "").trim();
+    const rows = parseAiRows(input ? renderVariables(input, context) : context.lastOutput);
+    output = "Spreadsheet preview only. " + rows.length + " rows.\n" + JSON.stringify(rows, null, 2);
+    status = "Ready";
   } else if (action.type === "table") {
     if (!userId) {
       const error = new Error("Sign in to test Data Table steps.");

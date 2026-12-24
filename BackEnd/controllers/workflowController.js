@@ -184,6 +184,9 @@ function getWorkflowInput(rawBody) {
       aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
       aiPrompt: String(action.aiPrompt || "").trim(),
       aiInput: String(action.aiInput || "").trim(),
+      aiDocumentWarning: String(action.aiDocumentWarning || "").slice(0, 240),
+      aiOutputFormat: action.aiOutputFormat === "rows" ? "rows" : "text",
+      sheetName: String(action.sheetName || "").trim().slice(0, 80),
       agentModel: String(action.agentModel || "").trim().slice(0, 120),
       agentInstructions: String(action.agentInstructions || "").trim().slice(0, 4000),
       agentInput: String(action.agentInput || "").trim().slice(0, 15000),
@@ -265,7 +268,7 @@ function getWorkflowInput(rawBody) {
 
   for (let index = 0; index < actions.length; index += 1) {
     const action = actions[index];
-    if (!["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
+    if (!["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"].includes(action.type)) {
       const error = new Error("Unsupported workflow action type.");
       error.status = 400;
       throw error;
@@ -494,6 +497,9 @@ async function updateWorkflow(req, res, next) {
       aiMode: action.aiMode || "summarize",
       aiPrompt: action.aiPrompt || "",
       aiInput: action.aiInput || "",
+      aiDocumentWarning: action.aiDocumentWarning || "",
+      aiOutputFormat: action.aiOutputFormat || "text",
+      sheetName: action.sheetName || "",
       agentModel: action.agentModel || "",
       agentInstructions: action.agentInstructions || "",
       agentInput: action.agentInput || "",
@@ -634,6 +640,9 @@ async function duplicateWorkflow(req, res, next) {
         aiMode: action.aiMode || "summarize",
         aiPrompt: action.aiPrompt || "",
         aiInput: action.aiInput || "",
+        aiDocumentWarning: action.aiDocumentWarning || "",
+        aiOutputFormat: action.aiOutputFormat || "text",
+        sheetName: action.sheetName || "",
         agentModel: action.agentModel || "",
         agentInstructions: action.agentInstructions || "",
         agentInput: action.agentInput || "",
@@ -839,7 +848,7 @@ async function testWorkflowActionController(req, res, next) {
 
     res.json(result);
   } catch (error) {
-    if (action?.type && ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"].includes(action.type)) {
+    if (action?.type && ["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"].includes(action.type)) {
       try {
         await NodeTestExecution.create({
           owner: req.user._id,

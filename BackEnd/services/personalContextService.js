@@ -5,6 +5,7 @@ const DataTable = require("../models/DataTable");
 const StoredValue = require("../models/StoredValue");
 const { encryptSecret, decryptSecret } = require("./cryptoService");
 const { renderVariables } = require("./aiService");
+const { parseAiRows } = require("./aiService");
 
 async function loadPersonalContext(ownerId) {
   if (!ownerId) return { variables: {}, credentials: {}, tables: {} };
@@ -78,16 +79,7 @@ async function runTableAction(action, ownerId, context = {}) {
   const renderedRaw = renderVariables(String(action.tableRowData || "").trim(), context);
   let rowsToAppend;
   if (operation === "append_many") {
-    let parsed;
-    try { parsed = JSON.parse(renderedRaw || context.lastOutput || ""); }
-    catch { throw Object.assign(new Error("Bulk append needs a JSON array of row objects."), { status: 400 }); }
-    if (!Array.isArray(parsed) || parsed.length === 0 || parsed.length > 100) {
-      throw Object.assign(new Error("Bulk append needs an array containing 1 to 100 rows."), { status: 400 });
-    }
-    if (parsed.some((row) => !row || typeof row !== "object" || Array.isArray(row))) {
-      throw Object.assign(new Error("Every bulk row must be a JSON object."), { status: 400 });
-    }
-    rowsToAppend = parsed;
+    rowsToAppend = parseAiRows(renderedRaw || context.lastOutput || "");
   }
   if (operation === "append" && !renderedRaw) {
     rowsToAppend = [{ output: context.lastOutput || context.aiOutput || context.httpBody || context.triggerPayloadText || "", createdAt: new Date().toISOString() }];

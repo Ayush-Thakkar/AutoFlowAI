@@ -34,6 +34,8 @@ function actionSettings(action) {
     aiMode: action.aiMode || "summarize",
     aiPrompt: action.aiPrompt || "",
     aiInput: action.aiInput || "",
+    aiOutputFormat: action.aiOutputFormat || "text",
+    sheetName: action.sheetName || "",
     agentModel: action.agentModel || "",
     agentInstructions: action.agentInstructions || "",
     agentInput: action.agentInput || "",
@@ -106,7 +108,7 @@ function buildVisualGraphForActions(triggerMode, triggerAt, recurrence, timeZone
 }
 
 const actionSchema = (z) => z.object({
-  type: z.enum(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value"]),
+  type: z.enum(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"]),
   recipientEmail: z.string().optional().default(""),
   recipientPhone: z.string().optional().default(""),
   smsTemplateId: z.string().max(100).optional().default(""),
@@ -117,6 +119,8 @@ const actionSchema = (z) => z.object({
   aiMode: z.enum(["summarize", "action_items", "classify", "custom"]).optional().default("summarize"),
   aiPrompt: z.string().max(1000).optional().default(""),
   aiInput: z.string().max(15000).optional().default(""),
+  aiOutputFormat: z.enum(["text", "rows"]).optional().default("text"),
+  sheetName: z.string().max(80).optional().default(""),
   agentModel: z.string().max(120).optional().default(""),
   agentInstructions: z.string().max(4000).optional().default(""),
   agentInput: z.string().max(15000).optional().default(""),
@@ -259,6 +263,9 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           forceSend: Boolean(a.forceSend),
           aiMode: a.aiMode,
           aiPrompt: a.aiPrompt,
+          aiInput: a.aiInput,
+          aiOutputFormat: a.aiOutputFormat,
+          sheetName: a.sheetName,
           agentModel: a.agentModel,
           agentInstructions: a.agentInstructions,
           agentInput: a.agentInput,

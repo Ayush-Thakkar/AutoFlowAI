@@ -8,6 +8,7 @@ const { runHttpAction } = require("./httpActionService");
 const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
 const { sendSmsAction } = require("./smsService");
 const EmailBatchJob = require("../models/EmailBatchJob");
+const { saveSpreadsheet } = require("./spreadsheetService");
 
 function sameInstant(first, second) {
   return first && second && new Date(first).getTime() === new Date(second).getTime();
@@ -233,6 +234,12 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       outputText = `Waited ${seconds} second${seconds === 1 ? "" : "s"}.`;
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
+    } else if (action.type === "sheet") {
+      const result = await saveSpreadsheet(action, context, dataOwnerId, workflow.workspace, workflow._id);
+      outputText = result.output;
+      action.lastOutput = outputText;
+      action.executionStatus = "Completed";
+      context.lastOutput = outputText;
     } else if (action.type === "table") {
       if (!dataOwnerId) throw new Error("Personal Data Table steps can only run when the workflow owner runs the workflow.");
       const tableResult = await runTableAction(action, dataOwnerId, context);
@@ -250,6 +257,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
   } catch (error) {
     action.executionStatus = "Failed";
     action.executionError = error.message;
+    if (action.type === "ai" || action.type === "agent" || action.type === "http" || action.type === "table" || action.type === "sheet") haltFlow = true;
     console.error(`Could not run ${action.type} action for "${workflow.name}": ${error.message}`);
   }
 
@@ -339,7 +347,9 @@ async function executeWorkflowUnlocked(workflow, {
         results.push(outcome.result);
       }
       if (outcome.haltFlow) {
-        const reason = "Not run because an earlier condition did not match.";
+        const reason = outcome.result?.status === "Failed"
+          ? "Not run because an earlier step failed."
+          : "Not run because an earlier condition did not match.";
         const skippedActions = workflow.actions.slice(actionIndex + 1);
         for (const skippedAction of skippedActions) {
           if (triggerType === "scheduled") skippedAction.lastAttemptedFor = workflow.triggerAt;
