@@ -4,7 +4,7 @@ import App from "./App.jsx";
 import "./styles.css";
 import "./theme.css";
 
-document.documentElement.dataset.theme = localStorage.getItem("autoflow-theme") || "dark";
+document.documentElement.dataset.theme = localStorage.getItem("autoflow-theme") === "light" ? "light" : "dark";
 
 ReactDOM.createRoot(document.getElementById("root")).render(
   <React.StrictMode>

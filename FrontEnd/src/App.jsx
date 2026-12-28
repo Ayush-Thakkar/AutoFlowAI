@@ -67,9 +67,6 @@ const INITIAL_ASSISTANT_MESSAGES = [{ role: "assistant", content: "Hi! I can ans
 const THEME_OPTIONS = [
   { id: "light", name: "Light", note: "Pearl, ink navy, coral", colors: ["#f4f1ea", "#ffffff", "#ff5a4e"] },
   { id: "dark", name: "Dark", note: "Ink navy, pearl, coral", colors: ["#141b2d", "#222e4b", "#ff5a4e"] },
-  { id: "coffee", name: "Coffee", note: "Roast, cream, copper", colors: ["#241a15", "#f0dfc8", "#c38450"] },
-  { id: "olive", name: "Olive", note: "Olive, soft sage, muted gold", colors: ["#1e2a21", "#dce5d4", "#829768"] },
-  { id: "orange", name: "Orange", note: "White, orange, ink", colors: ["#ffffff", "#f07832", "#29211b"] },
 ];
 
 function actionLabel(type) {
@@ -293,7 +290,7 @@ function App() {
   const [chatError, setChatError] = useState("");
   const [copiedOutput, setCopiedOutput] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") || "dark");
+  const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") === "light" ? "light" : "dark");
   const workflowLoadRef = useRef(0);
   const templateLoadRef = useRef(0);
   const personalTabLoadRef = useRef(0);

@@ -17,7 +17,6 @@ import {
   Mail,
   Moon,
   Phone,
-  Play,
   Repeat,
   ShieldCheck,
   Sparkles,
@@ -389,9 +388,11 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWo
               {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
               <span>{theme === "light" ? "Dark" : "Light"}</span>
             </button>
-            <button type="button" className="lp-btn-ghost" onClick={() => signedIn ? onOpenWorkspace?.() : onOpenAuth("login")}>
-              {signedIn ? "Open workspace" : "Sign in"}
-            </button>
+            {!signedIn && (
+              <button type="button" className="lp-btn-ghost" onClick={() => onOpenAuth("login")}>
+                Sign in
+              </button>
+            )}
             <button type="button" className="lp-btn-primary" onClick={() => continueToWorkspace("signup")}>
               {signedIn ? "Open workspace" : "Get started"} <ArrowRight size={15} />
             </button>
@@ -426,9 +427,6 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWo
                 >
                   Start building free <ArrowRight size={16} />
                 </button>
-                <a className="lp-btn-secondary lp-btn-lg" href="#interactive-demo">
-                  <Play size={15} /> Explore live pipelines
-                </a>
               </div>
 
               <div className="lp-hero-pillars">
@@ -859,33 +857,9 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWo
           </div>
         </section>
 
-        {/* Final CTA Banner */}
+        {/* Footer */}
         <section className="lp-section">
           <div className="lp-container">
-            <div className="lp-cta-banner">
-              <h2>Ready to put your workflows on autopilot?</h2>
-              <p>
-                Create your private workspace in seconds, connect a webhook or schedule, and build
-                your first AI-powered pipeline visually.
-              </p>
-              <div className="lp-cta-actions">
-                <button
-                  type="button"
-                  className="lp-cta-white"
-                  onClick={() => continueToWorkspace("signup")}
-                >
-                  Create free account <ArrowRight size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="lp-cta-outline"
-                  onClick={() => continueToWorkspace("login")}
-                >
-                  Sign in to workspace
-                </button>
-              </div>
-            </div>
-
             <footer className="lp-footer">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
                 <Workflow size={15} />
