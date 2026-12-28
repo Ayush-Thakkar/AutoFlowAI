@@ -235,6 +235,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       action.lastOutput = outputText;
       action.executionStatus = "Completed";
     } else if (action.type === "sheet") {
+      if (!dataOwnerId) throw new Error("Spreadsheet steps can only run when the workflow owner runs the workflow.");
       const result = await saveSpreadsheet(action, context, dataOwnerId, workflow.workspace, workflow._id);
       outputText = result.output;
       action.lastOutput = outputText;
@@ -248,6 +249,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       action.executionStatus = "Completed";
       context.lastOutput = outputText;
     } else if (action.type === "value") {
+      if (!dataOwnerId) throw new Error("Stored Value steps can only run when the workflow owner runs the workflow.");
       const valueResult = await runValueAction(action, { ownerId: dataOwnerId, workspaceId: workflow.workspace, context });
       outputText = valueResult.output;
       action.lastOutput = outputText;

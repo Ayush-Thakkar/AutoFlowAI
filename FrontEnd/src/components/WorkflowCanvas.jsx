@@ -12,6 +12,7 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { randomUuid } from "../utils/randomId.js";
 import {
   Bot,
   Clock3,
@@ -348,7 +349,7 @@ function CanvasInner({
     }
 
     if (!NODE_META[kind]) return;
-    const id = `step-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `step-${randomUuid().slice(0, 8)}`;
     const lastNode = [...nodes].reverse().find((node) => !edges.some((edge) => edge.source === node.id));
     const position = positionOverride || {
       x: lastNode ? (lastNode.position?.x ?? 40) + 255 : 60,

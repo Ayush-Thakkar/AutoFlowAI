@@ -21,12 +21,33 @@ const ACTION_TYPE_OPTIONS = [
   { value: "agent", label: "AI Agent" },
   { value: "http", label: "HTTP Request" },
   { value: "email", label: "Email" },
+  { value: "sms", label: "SMS" },
   { value: "call", label: "Phone Call" },
   { value: "condition", label: "Filter" },
   { value: "delay", label: "Delay" },
   { value: "table", label: "Data Table" },
   { value: "value", label: "Stored Value" },
+  { value: "sheet", label: "Spreadsheet" },
 ];
+
+function inferSheetCellTypes(rows) {
+  const types = {};
+  for (const row of rows || []) {
+    for (const [key, value] of Object.entries(row || {})) {
+      if (value === null || value === undefined || value === "") continue;
+      if (!types[key]) {
+        types[key] = typeof value === "number" && Number.isFinite(value)
+          ? "number"
+          : typeof value === "boolean" ? "boolean" : "text";
+      } else if (types[key] === "number" && (typeof value !== "number" || !Number.isFinite(value))) {
+        types[key] = "text";
+      } else if (types[key] === "boolean" && typeof value !== "boolean") {
+        types[key] = "text";
+      }
+    }
+  }
+  return types;
+}
 
 export default function PersonalPanel({
   activeTab,
@@ -55,6 +76,7 @@ export default function PersonalPanel({
   onAddTableRow,
   onDeleteTableRow,
   onDeleteTable,
+  onUpdateTable,
   onDiagnoseAutofix,
   onApplyAutofix,
   onOpenAssistant,
@@ -70,14 +92,18 @@ export default function PersonalPanel({
     setSheetError("");
     try {
       const sheet = await onReadSpreadsheet(id);
-      setSheetCellTypes(Object.fromEntries(sheet.rows.flatMap(row => Object.entries(row).map(([key, value]) => [key, typeof value]))));
+      setSheetCellTypes(inferSheetCellTypes(sheet.rows || []));
       setSheetEditor(sheet);
     }
     catch (error) { setSheetError(error.message); }
   }
   async function saveSheet() {
-    if (sheetEditor.rows.some(row => Object.entries(row).some(([key, value]) =>
-      sheetCellTypes[key] === "number" && (typeof value !== "number" || !Number.isFinite(value))))) {
+    const hasInvalidNumber = (sheetEditor.rows || []).some(row => Object.entries(row || {}).some(([key, value]) => {
+      if (sheetCellTypes[key] !== "number") return false;
+      if (value === "" || value === null || value === undefined) return false;
+      return typeof value !== "number" || !Number.isFinite(value);
+    }));
+    if (hasInvalidNumber) {
       setSheetError("Enter a valid number in each numeric cell before saving.");
       return;
     }
@@ -85,13 +111,19 @@ export default function PersonalPanel({
     catch (error) { setSheetError(error.response?.data?.message || error.message); }
   }
   function editCell(index, key, value) {
-    setSheetEditor(current => ({ ...current, rows: current.rows.map((row, i) => i === index ? { ...row, [key]: value } : row) }));
+    setSheetEditor(current => current ? { ...current, rows: current.rows.map((row, i) => i === index ? { ...row, [key]: value } : row) } : current);
   }
   function addSheetRow() {
-    setSheetEditor(current => ({
-      ...current,
-      rows: [...current.rows, Object.fromEntries([...new Set(current.rows.flatMap(row => Object.keys(row)))].map(key => [key, ""]))],
-    }));
+    setSheetEditor(current => {
+      const keys = new Set(Object.keys(sheetCellTypes));
+      for (const row of current.rows || []) {
+        for (const key of Object.keys(row || {})) keys.add(key);
+      }
+      return {
+        ...current,
+        rows: [...current.rows, Object.fromEntries([...keys].map(key => [key, ""]))],
+      };
+    });
   }
   const [credForm, setCredForm] = useState({
     name: "",
@@ -104,8 +136,11 @@ export default function PersonalPanel({
   const [execTypeFilter, setExecTypeFilter] = useState("all");
   const [execStatusFilter, setExecStatusFilter] = useState("all");
   const [varForm, setVarForm] = useState({ key: "", value: "", description: "", isSecret: false });
-  const [tableForm, setTableForm] = useState({ name: "", description: "", columnsText: "Name, Status, Notes" });
+  const [tableForm, setTableForm] = useState({ name: "", description: "", columnsText: "" });
+  const [columnTypes, setColumnTypes] = useState({});
   const [selectedTableId, setSelectedTableId] = useState("");
+  const [tableEdit, setTableEdit] = useState(null);
+  const [tableDelete, setTableDelete] = useState(null);
   const [rowDraft, setRowDraft] = useState({});
   const [diagnosesByWorkflow, setDiagnosesByWorkflow] = useState({});
   const [diagnosingId, setDiagnosingId] = useState("");
@@ -128,6 +163,34 @@ export default function PersonalPanel({
   }
 
   const activeTable = tables.find((t) => t.id === selectedTableId) || tables[0] || null;
+
+  async function saveTableEdit(event) {
+    event.preventDefault();
+    const { id, name, description, columns, rows } = tableEdit;
+    if (new Set(columns.map(c => c.name.trim().toLowerCase())).size !== columns.length || columns.some(c => !c.name.trim())) return;
+    if (await onUpdateTable(id, { name, description, columns, rows })) setTableEdit(null);
+  }
+
+  function renameEditColumn(index, name) {
+    setTableEdit(current => {
+      const old = current.columns[index].name;
+      if (current.columns.some((c, i) => i !== index && c.name === name)) return current;
+      return { ...current, columns: current.columns.map((c, i) => i === index ? { ...c, name } : c),
+        rows: current.rows.map(row => {
+          const next = { ...row };
+          if (Object.prototype.hasOwnProperty.call(row, old)) { delete next[old]; next[name] = row[old]; }
+          return next;
+        }) };
+    });
+  }
+
+  function removeEditColumn(index) {
+    if (tableEdit.columns.length <= 1) return;
+    const name = tableEdit.columns[index].name;
+    if (!window.confirm("Remove column " + name + " and its values?")) return;
+    setTableEdit(current => ({ ...current, columns: current.columns.filter((_, i) => i !== index),
+      rows: current.rows.map(row => { const next = { ...row }; delete next[name]; return next; }) }));
+  }
 
   const filteredExecutions = nodeExecutions.filter((item) => {
     const matchType = execTypeFilter === "all" || item.actionType === execTypeFilter;
@@ -157,14 +220,15 @@ export default function PersonalPanel({
       .split(",")
       .map((name) => name.trim())
       .filter(Boolean)
-      .map((name) => ({ name, type: "text" }));
+      .map((name) => ({ name, type: columnTypes[name] || "text" }));
     const created = await onCreateTable({
       name: tableForm.name,
       description: tableForm.description,
       columns: columns.length ? columns : [{ name: "Value", type: "text" }],
     });
     if (created) {
-      setTableForm({ name: "", description: "", columnsText: "Name, Status, Notes" });
+      setTableForm({ name: "", description: "", columnsText: "" });
+      setColumnTypes({});
       setSelectedTableId(created.id);
       setRowDraft({});
     }
@@ -596,14 +660,18 @@ export default function PersonalPanel({
             </tr></thead><tbody>{sheetEditor.rows.map((row, index) => <tr key={index}>
               {[...new Set(sheetEditor.rows.flatMap(item => Object.keys(item)))].map(key => <td key={key}>
                 {sheetCellTypes[key] === "boolean" ? (
-                  <select aria-label={key + " row " + (index + 1)} value={String(row[key])} onChange={event => editCell(index, key, event.target.value === "true")}>
-                    <option value="true">True</option><option value="false">False</option>
+                  <select aria-label={key + " row " + (index + 1)} value={row[key] === true ? "true" : row[key] === false ? "false" : ""}
+                    onChange={event => editCell(index, key, event.target.value === "" ? "" : event.target.value === "true")}>
+                    <option value="">Blank</option><option value="true">True</option><option value="false">False</option>
                   </select>
                 ) : (
                   <input aria-label={key + " row " + (index + 1)} type={sheetCellTypes[key] === "number" ? "number" : "text"}
                     value={String(row[key] ?? "")} onChange={event => {
                       const value = event.target.value;
-                      editCell(index, key, sheetCellTypes[key] === "number" && value !== "" ? Number(value) : value);
+                      const nextValue = sheetCellTypes[key] === "number"
+                        ? (value === "" ? "" : Number.isFinite(Number(value)) ? Number(value) : value)
+                        : value;
+                      editCell(index, key, nextValue);
                     }} />
                 )}
               </td>)}
@@ -624,7 +692,7 @@ export default function PersonalPanel({
                 <p>Store structured records in AutoFlowAI. Read or append rows inside workflows with the <strong>Data Table</strong> step or <code>{"{{table.slug}}"}</code>.</p>
               </div>
             </div>
-            <form className="personal-form-grid" onSubmit={handleTableSubmit}>
+            <form className="personal-form-grid data-table-create-form" onSubmit={handleTableSubmit}>
               <label className="form-label">
                 Table name <span>*</span>
                 <input
@@ -653,6 +721,15 @@ export default function PersonalPanel({
                   placeholder="What rows are stored here"
                 />
               </label>
+              <div className="data-table-column-types" style={{ gridColumn: "1 / -1", display: "flex", flexDirection: "column", alignItems: "flex-start" }}>
+                {[...new Set(tableForm.columnsText.split(",").map(name => name.trim()).filter(Boolean))].slice(0, 20).map(name => (
+                  <label className="form-label" key={name}>{name}
+                    <select style={{ width: "auto", minWidth: "unset", alignSelf: "flex-start" }} value={columnTypes[name] || "text"} onChange={event => setColumnTypes(current => ({ ...current, [name]: event.target.value }))}>
+                      {["text", "number", "boolean", "date"].map(type => <option key={type} value={type}>{type}</option>)}
+                    </select>
+                  </label>
+                ))}
+              </div>
               <div className="personal-form-actions">
                 <button type="submit" className="primary-button" disabled={personalBusy}>
                   <Plus size={14} />Create table
@@ -685,10 +762,14 @@ export default function PersonalPanel({
                     >
                       <Copy size={12} />{copiedKey === `{{table.${activeTable.slug}}}` ? "Copied" : `{{table.${activeTable.slug}}}`}
                     </button>
-                    <button
+                      <button type="button" className="secondary-button" onClick={() => setTableEdit({
+                        ...activeTable, columns: activeTable.columns.map(column => ({ ...column })),
+                        rows: activeTable.rows.map(row => ({ ...row })),
+                      })}>Edit table</button>
+                      <button
                       type="button"
                       className="row-action delete-action"
-                      onClick={() => onDeleteTable(activeTable.id)}
+                      onClick={() => setTableDelete(activeTable)}
                     >
                       Delete table
                     </button>
@@ -700,10 +781,16 @@ export default function PersonalPanel({
                 <div className="personal-table-body">
                   <form className="personal-add-row-form" onSubmit={handleAddRow}>
                     {(activeTable.columns || []).map((col) => (
-                      <input
+                      col.type === "boolean" ? <select key={col.name} aria-label={col.name} value={rowDraft[col.name] ?? ""}
+                        onChange={event => setRowDraft({ ...rowDraft, [col.name]: event.target.value })}>
+                        <option value="">{col.name}</option><option value="true">True</option><option value="false">False</option>
+                      </select> : <input
                         key={col.name}
+                        aria-label={col.name}
+                        type={col.type === "number" ? "number" : col.type === "date" ? "date" : "text"}
+                        step={col.type === "number" ? "any" : undefined}
                         placeholder={col.name}
-                        value={rowDraft[col.name] || ""}
+                        value={rowDraft[col.name] ?? ""}
                         onChange={(e) => setRowDraft({ ...rowDraft, [col.name]: e.target.value })}
                       />
                     ))}
@@ -758,6 +845,45 @@ export default function PersonalPanel({
           )}
         </div>
       )}
+
+      {tableEdit && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop">
+        <section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-label="Edit data table">
+          <h2>Edit data table</h2>
+          <form onSubmit={saveTableEdit}>
+            <label className="form-label">Table name<input required maxLength={60} value={tableEdit.name} onChange={e => setTableEdit({ ...tableEdit, name: e.target.value })} /></label>
+            <label className="form-label">Description<input maxLength={240} value={tableEdit.description || ""} onChange={e => setTableEdit({ ...tableEdit, description: e.target.value })} /></label>
+            {tableEdit.columns.map((column, index) => <div className="form-label" key={index}>
+              <input aria-label="Column name" required maxLength={50} value={column.name} onChange={e => renameEditColumn(index, e.target.value)} />
+              <select value={column.type} onChange={e => setTableEdit({ ...tableEdit, columns: tableEdit.columns.map((c, i) => i === index ? { ...c, type: e.target.value } : c) })}>
+                {["text", "number", "boolean", "date"].map(type => <option key={type}>{type}</option>)}
+              </select>
+              <button type="button" className="row-action delete-action" disabled={tableEdit.columns.length <= 1} onClick={() => removeEditColumn(index)}>Remove column</button>
+            </div>)}
+            <button type="button" className="secondary-button" disabled={tableEdit.columns.length >= 20} onClick={() => {
+              let n = 1; while (tableEdit.columns.some(c => c.name === "Column " + n)) n++;
+              setTableEdit({ ...tableEdit, columns: [...tableEdit.columns, { name: "Column " + n, type: "text" }] });
+            }}>Add column</button>
+            {tableEdit.rows.map((row, index) => <fieldset key={row._rowId || index}><legend>Row {index + 1}</legend>
+              {tableEdit.columns.map(column => <label className="form-label" key={column.name}>{column.name}
+                {column.type === "boolean" ? <select value={String(row[column.name] ?? "")} onChange={e => setTableEdit({ ...tableEdit, rows: tableEdit.rows.map((r, i) => i === index ? { ...r, [column.name]: e.target.value } : r) })}>
+                  <option value="">Empty</option><option value="true">True</option><option value="false">False</option>
+                </select> : <input type={column.type === "number" ? "number" : column.type === "date" ? "date" : "text"} step={column.type === "number" ? "any" : undefined}
+                  value={String(row[column.name] ?? "")} onChange={e => setTableEdit({ ...tableEdit, rows: tableEdit.rows.map((r, i) => i === index ? { ...r, [column.name]: e.target.value } : r) })} />}
+              </label>)}
+            </fieldset>)}
+            {personalError && <p role="alert">{personalError}</p>}
+            <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setTableEdit(null)}>Cancel</button><button className="primary-button" disabled={personalBusy}>Save changes</button></div>
+          </form>
+        </section>
+      </div>}
+      {tableDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop">
+        <section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-label="Delete data table">
+          <h2>Delete “{tableDelete.name}”?</h2>
+          <p className="modal-description">All rows will be permanently deleted. Workflows using this table may fail.</p>
+          <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setTableDelete(null)}>Cancel</button>
+            <button type="button" className="primary-button danger-button" disabled={personalBusy} onClick={async () => { if (await onDeleteTable(tableDelete.id)) setTableDelete(null); }}>Delete table</button></div>
+        </section>
+      </div>}
 
       {activeTab === "agents" && (
         <section className="workflow-section personal-card">

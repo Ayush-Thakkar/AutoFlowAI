@@ -1,4 +1,5 @@
 import { MarkerType } from "@xyflow/react";
+import { randomUuid } from "./randomId.js";
 
 export const AGENT_TOOL_OPTIONS = [
   { value: "http_request", label: "HTTP Request" },
@@ -278,14 +279,14 @@ export const WORKFLOW_TEMPLATES = [
       timeZone,
       actions: [
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("ai", "AI Notes Digest"),
           aiMode: "summarize",
           aiPrompt: "Summarize in 3 short bullet points.",
           aiInput: "Paste your notes or upload a .txt / .md file here.",
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("email", "AI Notes Digest"),
           subject: "AI Notes Summary",
           message: "Here is the summary:\n\n{{ai_output}}",
@@ -310,21 +311,21 @@ export const WORKFLOW_TEMPLATES = [
       timeZone,
       actions: [
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("ai", "Webhook AI Triage"),
           aiMode: "classify",
           aiPrompt: "Reply 'URGENT' if this needs immediate attention, otherwise 'NORMAL', followed by a 1-sentence summary.",
           aiInput: "{{trigger.payload}}",
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("condition", "Webhook AI Triage"),
           conditionSource: "ai_output",
           conditionOperator: "contains",
           conditionValue: "URGENT",
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("email", "Webhook AI Triage"),
           subject: "Urgent Webhook Alert",
           message: "AI triage flagged an urgent event:\n\n{{ai_output}}",
@@ -349,7 +350,7 @@ export const WORKFLOW_TEMPLATES = [
       timeZone,
       actions: [
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("http", "API Data Digest"),
           httpMethod: "GET",
           httpUrl: "https://example.com/api/placeholder",
@@ -357,14 +358,14 @@ export const WORKFLOW_TEMPLATES = [
           httpBody: "",
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("condition", "API Data Digest"),
           conditionSource: "http_body",
           conditionOperator: "not_empty",
           conditionValue: "",
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("email", "API Data Digest"),
           subject: "API Check Output",
           message: "API responded with:\n\n{{http.body}}",
@@ -389,18 +390,18 @@ export const WORKFLOW_TEMPLATES = [
       timeZone,
       actions: [
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("email", "Escalation Alert Chain"),
           subject: "Urgent follow-up required",
           message: "Please review this alert. If unresolved, a call reminder will trigger shortly.",
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("delay", "Escalation Alert Chain"),
           delaySeconds: 30,
         },
         {
-          clientKey: crypto.randomUUID(),
+          clientKey: randomUuid(),
           ...defaultActionData("call", "Escalation Alert Chain"),
         },
       ],

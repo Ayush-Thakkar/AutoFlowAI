@@ -1,5 +1,6 @@
 const crypto = require("crypto");
 const mongoose = require("mongoose");
+const { normalizeTableColumns, normalizeTableRow } = require("../services/tableRowService");
 const Credential = require("../models/Credential");
 const Variable = require("../models/Variable");
 const DataTable = require("../models/DataTable");
@@ -20,6 +21,10 @@ function normalizeAlias(value) {
     .replace(/[^a-z0-9_-]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 50);
+}
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400 });
 }
 
 function getPlatformCapabilities() {
@@ -363,14 +368,7 @@ async function createTable(req, res, next) {
     if (!name || !slug) return res.status(400).json({ message: "Enter a valid table name." });
 
     const rawColumns = Array.isArray(req.body?.columns) ? req.body.columns : [{ name: "Title", type: "text" }];
-    const columns = rawColumns
-      .map((col) => ({
-        name: String(col?.name || "").trim().slice(0, 50),
-        type: ["text", "number", "boolean", "date"].includes(col?.type) ? col.type : "text",
-      }))
-      .filter((col) => col.name)
-      .slice(0, 20);
-    if (!columns.length) return res.status(400).json({ message: "Add at least one column." });
+    const columns = normalizeTableColumns(rawColumns);
 
     const created = await DataTable.create({
       owner: req.user._id,
@@ -395,20 +393,47 @@ async function updateTable(req, res, next) {
 
     if (typeof req.body?.name === "string" && req.body.name.trim()) table.name = req.body.name.trim();
     if (typeof req.body?.description === "string") table.description = req.body.description.trim();
-    if (Array.isArray(req.body?.columns) && req.body.columns.length) {
-      table.columns = req.body.columns
-        .map((col) => ({
-          name: String(col?.name || "").trim().slice(0, 50),
-          type: ["text", "number", "boolean", "date"].includes(col?.type) ? col.type : "text",
-        }))
-        .filter((col) => col.name)
-        .slice(0, 20);
+    const hasColumns = req.body?.columns !== undefined;
+    if (hasColumns) {
+      if (!Array.isArray(req.body.columns)) throw badRequest("Columns must be an array.");
+      table.columns = normalizeTableColumns(req.body.columns);
     }
-    if (Array.isArray(req.body?.rows)) {
-      table.rows = req.body.rows.slice(0, MAX_TABLE_ROWS).map((row) => ({
-        ...(row && typeof row === "object" ? row : { value: row }),
-        _rowId: row?._rowId || crypto.randomUUID().slice(0, 8),
-      }));
+    if (req.body?.rows !== undefined) {
+      if (!Array.isArray(req.body.rows)) throw badRequest("Rows must be an array.");
+      if (req.body.rows.length > MAX_TABLE_ROWS) {
+        throw badRequest(`Tables can hold up to ${MAX_TABLE_ROWS} rows.`);
+      }
+      const seenIds = new Set();
+      table.rows = req.body.rows.map((row) => {
+        const normalized = normalizeTableRow(row, table.columns);
+        let rowId = row?._rowId;
+        if (rowId === undefined || rowId === null) {
+          do { rowId = crypto.randomUUID().slice(0, 8); } while (seenIds.has(rowId));
+        } else {
+          if (typeof rowId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(rowId.trim())) {
+            throw badRequest("Row IDs may contain only letters, numbers, underscores, and hyphens (up to 64 characters).");
+          }
+          rowId = rowId.trim();
+          if (seenIds.has(rowId)) throw badRequest("Row IDs must be unique.");
+        }
+        seenIds.add(rowId);
+        return { ...normalized, _rowId: rowId };
+      });
+    } else if (hasColumns && (table.rows || []).length) {
+      const seenIds = new Set();
+      table.rows = (table.rows || []).map((row) => {
+        const raw = row && typeof row.toObject === "function" ? row.toObject() : row;
+        const normalized = normalizeTableRow(raw, table.columns);
+        let rowId = raw?._rowId;
+        if (typeof rowId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(rowId.trim())) {
+          rowId = crypto.randomUUID().slice(0, 8);
+        } else {
+          rowId = rowId.trim();
+        }
+        while (seenIds.has(rowId)) rowId = crypto.randomUUID().slice(0, 8);
+        seenIds.add(rowId);
+        return { ...normalized, _rowId: rowId };
+      });
     }
     await table.save();
     res.json(formatTable(table));
@@ -425,7 +450,7 @@ async function addTableRow(req, res, next) {
     if ((table.rows || []).length >= MAX_TABLE_ROWS) {
       return res.status(400).json({ message: `Tables can hold up to ${MAX_TABLE_ROWS} rows.` });
     }
-    const rowInput = req.body?.row && typeof req.body.row === "object" ? req.body.row : {};
+    const rowInput = normalizeTableRow(req.body?.row, table.columns);
     const newRow = { ...rowInput, _rowId: crypto.randomUUID().slice(0, 8) };
     table.rows.push(newRow);
     await table.save();

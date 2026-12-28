@@ -4,8 +4,22 @@ const personalController = require("../controllers/personalController");
 const documentController = require("../controllers/documentController");
 
 const router = express.Router();
+const documentExtractionsByUser = new Map();
+
+function documentExtractionRateLimit(req, res, next) {
+  const key = String(req.user._id);
+  const now = Date.now();
+  const recent = (documentExtractionsByUser.get(key) || []).filter((time) => now - time < 60_000);
+  if (recent.length >= 10) {
+    return res.status(429).json({ message: "Please wait a minute before extracting more documents." });
+  }
+  recent.push(now);
+  documentExtractionsByUser.set(key, recent);
+  next();
+}
+
 router.use(requireAuth);
-router.post("/documents/extract", documentController.extract);
+router.post("/documents/extract", documentExtractionRateLimit, documentController.extract);
 router.get("/spreadsheets", documentController.list);
 router.get("/spreadsheets/:id", documentController.get);
 router.put("/spreadsheets/:id", documentController.update);

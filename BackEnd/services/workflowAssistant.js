@@ -8,7 +8,8 @@ const Variable = require("../models/Variable");
 const DataTable = require("../models/DataTable");
 const NodeTestExecution = require("../models/NodeTestExecution");
 const { getSharedOwners } = require("./sharedAccessService");
-const { getWorkflowInput, hasPersonalDataReferences } = require("../controllers/workflowController");
+const { normalizeTableColumns, normalizeTableRow } = require("./tableRowService");
+const { getWorkflowInput, getActionConfig, hasPersonalDataReferences } = require("../controllers/workflowController");
 const { executeWorkflow } = require("./workflowExecutionService");
 const { testWorkflowAction, summarizeTestedStep } = require("./actionTestService");
 const { diagnoseWorkflowFailure, applyWorkflowFix, listSuspectedWorkflows } = require("./autofixService");
@@ -21,46 +22,6 @@ function httpError(status, message) {
   const error = new Error(message);
   error.status = status;
   return error;
-}
-
-function actionSettings(action) {
-  return {
-    type: action.type,
-    recipientEmail: action.recipientEmail || "",
-    recipientPhone: action.recipientPhone || "",
-    subject: action.subject || "",
-    message: action.message || "",
-    forceSend: Boolean(action.forceSend),
-    aiMode: action.aiMode || "summarize",
-    aiPrompt: action.aiPrompt || "",
-    aiInput: action.aiInput || "",
-    aiOutputFormat: action.aiOutputFormat || "text",
-    sheetName: action.sheetName || "",
-    agentModel: action.agentModel || "",
-    agentInstructions: action.agentInstructions || "",
-    agentInput: action.agentInput || "",
-    agentTools: action.agentTools || [],
-    agentMemoryMode: action.agentMemoryMode || "none",
-    agentMemoryKey: action.agentMemoryKey || "",
-    agentMemoryWindow: action.agentMemoryWindow || 10,
-    agentOutputFormat: action.agentOutputFormat || "text",
-    agentMaxTurns: action.agentMaxTurns || 5,
-    httpMethod: action.httpMethod || "GET",
-    httpUrl: action.httpUrl || "",
-    httpHeaders: action.httpHeaders || "",
-    httpBody: action.httpBody || "",
-    conditionSource: action.conditionSource || "last_output",
-    conditionOperator: action.conditionOperator || "contains",
-    conditionValue: action.conditionValue || "",
-    delaySeconds: action.delaySeconds || 5,
-    tableSlug: action.tableSlug || "",
-    tableOperation: action.tableOperation || "read",
-    tableRowData: action.tableRowData || "",
-    valueOperation: action.valueOperation || "set",
-    valueKey: action.valueKey || "",
-    valueType: action.valueType || "text",
-    valueData: action.valueData || "",
-  };
 }
 
 function buildVisualGraphForActions(triggerMode, triggerAt, recurrence, timeZone, actions) {
@@ -110,6 +71,11 @@ function buildVisualGraphForActions(triggerMode, triggerAt, recurrence, timeZone
 const actionSchema = (z) => z.object({
   type: z.enum(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"]),
   recipientEmail: z.string().optional().default(""),
+  recipientEmails: z.array(z.string().max(254)).max(5000).optional().default([]),
+  recipientRows: z.array(z.any()).max(5000).optional().default([]),
+  recipientFileName: z.string().max(255).optional().default(""),
+  recipientFileWarning: z.string().max(240).optional().default(""),
+  recipientImportIssues: z.array(z.any()).max(5000).optional().default([]),
   recipientPhone: z.string().optional().default(""),
   smsTemplateId: z.string().max(100).optional().default(""),
   smsVariablesJson: z.string().max(5000).optional().default("{}"),
@@ -119,6 +85,7 @@ const actionSchema = (z) => z.object({
   aiMode: z.enum(["summarize", "action_items", "classify", "custom"]).optional().default("summarize"),
   aiPrompt: z.string().max(1000).optional().default(""),
   aiInput: z.string().max(15000).optional().default(""),
+  aiDocumentWarning: z.string().max(240).optional().default(""),
   aiOutputFormat: z.enum(["text", "rows"]).optional().default("text"),
   sheetName: z.string().max(80).optional().default(""),
   agentModel: z.string().max(120).optional().default(""),
@@ -255,39 +222,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         timeZone: workflow.timeZone,
         hasWebhookToken: Boolean(workflow.webhookToken),
         actions: (workflow.actions || []).map((a) => ({
-          type: a.type,
-          recipientEmail: a.recipientEmail,
-          recipientPhone: a.recipientPhone,
-          subject: a.subject,
-          message: a.message,
-          forceSend: Boolean(a.forceSend),
-          aiMode: a.aiMode,
-          aiPrompt: a.aiPrompt,
-          aiInput: a.aiInput,
-          aiOutputFormat: a.aiOutputFormat,
-          sheetName: a.sheetName,
-          agentModel: a.agentModel,
-          agentInstructions: a.agentInstructions,
-          agentInput: a.agentInput,
-          agentTools: a.agentTools,
-          agentMemoryMode: a.agentMemoryMode,
-          agentMemoryKey: a.agentMemoryKey,
-          agentMemoryWindow: a.agentMemoryWindow,
-          agentOutputFormat: a.agentOutputFormat,
-          agentMaxTurns: a.agentMaxTurns,
-          httpMethod: a.httpMethod,
-          httpUrl: a.httpUrl,
-          conditionSource: a.conditionSource,
-          conditionOperator: a.conditionOperator,
-          conditionValue: a.conditionValue,
-          delaySeconds: a.delaySeconds,
-          tableSlug: a.tableSlug,
-          tableOperation: a.tableOperation,
-          tableRowData: a.tableRowData,
-          valueOperation: a.valueOperation,
-          valueKey: a.valueKey,
-          valueType: a.valueType,
-          valueData: a.valueData,
+          ...getActionConfig(a),
           executionStatus: a.executionStatus,
           executionError: a.executionError,
         })),
@@ -357,15 +292,15 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
     description: "Update an existing workflow's name, description, status (Active/Paused), trigger, category, tags, or actions immediately.",
     parameters: z.object({
       workflowId: z.string(),
-      name: z.string().min(1).max(100).optional(),
-      description: z.string().max(500).optional(),
-      category: z.string().min(1).max(50).optional(),
-      tags: z.array(z.string().max(30)).max(10).optional(),
-      status: z.enum(["Active", "Paused"]).optional(),
-      triggerMode: z.enum(["manual", "schedule", "webhook", "chat"]).optional(),
+      name: z.string().min(1).max(100).nullable().optional(),
+      description: z.string().max(500).nullable().optional(),
+      category: z.string().min(1).max(50).nullable().optional(),
+      tags: z.array(z.string().max(30)).max(10).nullable().optional(),
+      status: z.enum(["Active", "Paused"]).nullable().optional(),
+      triggerMode: z.enum(["manual", "schedule", "webhook", "chat"]).nullable().optional(),
       triggerAt: z.string().nullable().optional(),
-      recurrence: z.enum(["once", "daily", "weekly", "monthly"]).optional(),
-      actions: z.array(actionSchema(z)).max(15).optional(),
+      recurrence: z.enum(["once", "daily", "weekly", "monthly"]).nullable().optional(),
+      actions: z.array(actionSchema(z)).max(15).nullable().optional(),
     }),
     async execute({ workflowId, ...patch }) {
       try {
@@ -391,8 +326,8 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         }
         const previousTriggerTime = existing.triggerAt ? new Date(existing.triggerAt).getTime() : null;
         const nextTriggerTime = validated.triggerAt ? new Date(validated.triggerAt).getTime() : null;
-        const actionsChanged = JSON.stringify(existing.actions.map(actionSettings))
-          !== JSON.stringify(validated.actions.map(actionSettings));
+        const actionsChanged = JSON.stringify(existing.actions.map(getActionConfig))
+          !== JSON.stringify(validated.actions.map(getActionConfig));
         const reminderChanged = previousTriggerTime !== nextTriggerTime
           || existing.recurrence !== validated.recurrence
           || existing.timeZone !== validated.timeZone
@@ -649,11 +584,13 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
         if (await DataTable.countDocuments({ owner: userId }) >= MAX_DATA_TABLES) {
           return `You can create up to ${MAX_DATA_TABLES} data tables.`;
         }
-        const cols = (columns.length ? columns : ["Title", "Notes"])
-          .map((column) => String(column).trim().slice(0, 50))
-          .filter(Boolean)
-          .map((column) => ({ name: column, type: "text" }));
-        if (!cols.length) return "Add at least one non-empty column name.";
+        if (!columns.length) return "Add at least one non-empty column name.";
+        let cols;
+        try {
+          cols = normalizeTableColumns(columns.map((column) => ({ name: String(column), type: "text" })));
+        } catch (error) {
+          return error.message;
+        }
         const table = await DataTable.create({ owner: userId, name: nameOrSlug.trim(), slug, columns: cols, rows: [] });
         refreshRequired = true;
         return JSON.stringify({ name: table.name, slug: table.slug, columns: table.columns });
@@ -669,10 +606,17 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           return `Data table "${table.name}" has reached the ${MAX_DATA_TABLE_ROWS}-row limit.`;
         }
         let parsedRow;
-        try { parsedRow = JSON.parse(rowJson || "{}"); } catch { parsedRow = rowJson; }
-        const rowObj = parsedRow && typeof parsedRow === "object" && !Array.isArray(parsedRow)
-          ? parsedRow
-          : { value: parsedRow };
+        try {
+          parsedRow = JSON.parse(rowJson || "{}");
+        } catch {
+          return "Row data must be a valid JSON object using the table's column names.";
+        }
+        let rowObj;
+        try {
+          rowObj = normalizeTableRow(parsedRow, table.columns || []);
+        } catch (error) {
+          return error.message;
+        }
         table.rows.push({ ...rowObj, _rowId: crypto.randomUUID().slice(0, 8) });
         await table.save();
         refreshRequired = true;
@@ -732,7 +676,7 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
       "Only claim that an operation succeeded when its tool returns a success result. If a tool reports an error, clearly report the failure and do not imply the change was made.",
       "For general questions, distinguish established information from estimates. You do not have live web access; say so when an answer depends on current external facts instead of inventing an up-to-date answer.",
       "Do not infer that an email or SMS was delivered, a phone call was placed, or a remote HTTP change succeeded beyond the exact result returned by the relevant tool.",
-      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email (forceSend=true bypasses the unresolved-variable check; the default blocks sending if a referenced variable is missing or empty), SMS (must use a user-provided approved MSG91 template ID and optional VAR1/VAR2 JSON; never invent a template ID), call, table (including append_many), and value (set/get/delete). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
+      "Available workflow step types: ai, agent (tool-using AI Agent with optional model override, workspace-scoped tools http_request/table_read/table_append/value_get/value_set/value_delete, optional buffer memory, and text/json output), http, condition, delay, email (forceSend=true bypasses the unresolved-variable check; the default blocks sending if a referenced variable is missing or empty), SMS (must use a user-provided approved MSG91 template ID and optional VAR1/VAR2 JSON; never invent a template ID), call, table (including append_many), value (set/get/delete), and sheet (creates a downloadable spreadsheet from tableRowData or the previous step output; configure sheetName). Available trigger modes: manual, schedule, webhook, chat (On Chat Message Received; chat workflows provide {{trigger.message}} and {{trigger.sessionId}}).",
       "Dynamic variables supported in steps: {{ai_output}}, {{agent_output}}, {{http.body}}, {{http.status}}, {{trigger.payload}}, {{trigger.message}}, {{trigger.sessionId}}, {{trigger.type}}, {{last_output}}, {{workflow.name}}, {{var.KEY}}, {{cred.ALIAS}}, {{table.SLUG}}.",
       "Never expose or ask for raw secret credentials or passwords; refer to credentials by {{cred.alias}}.",
       "Keep replies clear, well-structured with short headings, **bold** key values, and concise bullet lists.",

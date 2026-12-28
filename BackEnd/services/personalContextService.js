@@ -1,11 +1,11 @@
 const crypto = require("crypto");
+const { buildTableAppendRows } = require("./tableRowService");
 const Credential = require("../models/Credential");
 const Variable = require("../models/Variable");
 const DataTable = require("../models/DataTable");
 const StoredValue = require("../models/StoredValue");
 const { encryptSecret, decryptSecret } = require("./cryptoService");
 const { renderVariables } = require("./aiService");
-const { parseAiRows } = require("./aiService");
 
 async function loadPersonalContext(ownerId) {
   if (!ownerId) return { variables: {}, credentials: {}, tables: {} };
@@ -77,18 +77,14 @@ async function runTableAction(action, ownerId, context = {}) {
   }
 
   const renderedRaw = renderVariables(String(action.tableRowData || "").trim(), context);
-  let rowsToAppend;
-  if (operation === "append_many") {
-    rowsToAppend = parseAiRows(renderedRaw || context.lastOutput || "");
-  }
-  if (operation === "append" && !renderedRaw) {
-    rowsToAppend = [{ output: context.lastOutput || context.aiOutput || context.httpBody || context.triggerPayloadText || "", createdAt: new Date().toISOString() }];
-  } else if (operation === "append") {
-    try {
-      const parsed = JSON.parse(renderedRaw);
-      rowsToAppend = [parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : { value: parsed }];
-    } catch { rowsToAppend = [{ value: renderedRaw }]; }
-  }
+  const fallbackText = context.lastOutput || context.aiOutput || context.httpBody || context.triggerPayloadText || "";
+  const rowsToAppend = buildTableAppendRows({
+    operation,
+    renderedRaw,
+    fallbackText,
+    columns: table.columns || [],
+    tableName: table.name,
+  });
   if ((table.rows || []).length + rowsToAppend.length > 500) {
     throw new Error(`Data table "${table.name}" can hold up to 500 rows; this append would exceed the limit.`);
   }
@@ -151,4 +147,4 @@ async function runValueAction(action, { ownerId, workspaceId, context = {}, prev
   return { output: preview ? `Test preview only — "${key}" can be stored as ${type}.` : `Stored value "${key}" (${type}).`, value };
 }
 
-module.exports = { loadPersonalContext, runTableAction, runValueAction };
+module.exports = { loadPersonalContext, runTableAction, runValueAction, parseStoredValue };

@@ -1,10 +1,17 @@
 const express = require("express");
 const workflowController = require("../controllers/workflowController");
 const requireAuth = require("../middleware/requireAuth");
+const { simulateWorkflow } = require("../services/workflowSimulationService");
 
 const router = express.Router();
 
 router.use(requireAuth);
+router.post("/simulate", async (req, res, next) => {
+  try {
+    const { actions, payload, mocks, workflowName, triggerMode } = req.body || {};
+    res.json(await simulateWorkflow(actions, { payload, mocks: mocks || {}, workflowName, triggerMode, ownerId: req.user._id }));
+  } catch (error) { next(error); }
+});
 
 router.post("/test-action", workflowController.testWorkflowActionController);
 router.get("/calls/ready", workflowController.getReadyCalls);

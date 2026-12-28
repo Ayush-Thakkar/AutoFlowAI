@@ -4,6 +4,7 @@ const { runAgentAction } = require("./agentNodeService");
 const { runHttpAction } = require("./httpActionService");
 const { evaluateCondition } = require("./workflowExecutionService");
 const { loadPersonalContext, runTableAction, runValueAction } = require("./personalContextService");
+const { buildTableAppendRows } = require("./tableRowService");
 const DataTable = require("../models/DataTable");
 const { isSmsConfigured, sendSmsAction } = require("./smsService");
 
@@ -208,7 +209,7 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
     }
     if (["append", "append_many"].includes(action.tableOperation)) {
       const slug = String(action.tableSlug || "").trim().toLowerCase();
-      const table = await DataTable.findOne({ owner: storageOwner, slug }).select("name rows");
+      const table = await DataTable.findOne({ owner: storageOwner, slug }).select("name rows columns");
       if (!table) {
         const error = new Error(`Data table "${slug || ""}" was not found in your Personal Data Tables.`);
         error.status = 400;
@@ -221,29 +222,17 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
       }
 
       const rendered = renderVariables(String(action.tableRowData || "").trim(), context);
-      let rowPreview;
-      if (action.tableOperation === "append_many") {
-        let parsed;
-        try { parsed = JSON.parse(rendered || context.lastOutput || ""); }
-        catch { throw Object.assign(new Error("Bulk append needs a JSON array of row objects."), { status: 400 }); }
-        if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 100 || parsed.some((row) => !row || typeof row !== "object" || Array.isArray(row))) {
-          throw Object.assign(new Error("Bulk append needs 1 to 100 JSON object rows."), { status: 400 });
-        }
-        if (table.rows.length + parsed.length > 500) throw Object.assign(new Error(`Data table "${table.name}" would exceed its 500-row limit.`), { status: 400 });
-        rowPreview = parsed;
-      } else if (!rendered) {
-        rowPreview = {
-          output: context.lastOutput || context.aiOutput || context.httpBody || context.triggerPayloadText || "",
-          createdAt: "<test timestamp>",
-        };
-      } else {
-        try {
-          const parsed = JSON.parse(rendered);
-          rowPreview = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-            ? parsed
-            : { value: parsed };
-        } catch { throw Object.assign(new Error("Invalid JSON data."), { status: 400 }); }
+      const rows = buildTableAppendRows({
+        operation: action.tableOperation,
+        renderedRaw: rendered,
+        fallbackText: context.lastOutput || context.aiOutput || context.httpBody || context.triggerPayloadText || "",
+        columns: table.columns || [],
+        tableName: table.name,
+      });
+      if ((table.rows || []).length + rows.length > 500) {
+        throw Object.assign(new Error(`Data table "${table.name}" would exceed its 500-row limit.`), { status: 400 });
       }
+      const rowPreview = rows.length === 1 ? rows[0] : rows;
       status = "Ready";
       output = `Test preview only — no rows were added to "${table.name}".\n${JSON.stringify(rowPreview, null, 2)}`;
     } else {

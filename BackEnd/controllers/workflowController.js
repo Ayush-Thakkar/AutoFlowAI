@@ -17,9 +17,13 @@ function isValidId(id) {
 }
 
 const PERSONAL_REFERENCE_PATTERN = /\{\{\s*(?:cred|var|table|value)\./i;
+const PERSONAL_ACTION_TYPES = new Set(["table", "value", "sheet"]);
 
 function hasPersonalDataReferences(actions) {
-  return (Array.isArray(actions) ? actions : []).some((action) => PERSONAL_REFERENCE_PATTERN.test(JSON.stringify(action ?? {})));
+  return (Array.isArray(actions) ? actions : []).some((action) => {
+    if (!action || typeof action !== "object") return false;
+    return PERSONAL_ACTION_TYPES.has(action.type) || PERSONAL_REFERENCE_PATTERN.test(JSON.stringify(action));
+  });
 }
 
 function hideMemberWorkflowDetails(workflow) {
@@ -109,6 +113,75 @@ function validateLinearVisualGraph(graph) {
   }
 }
 
+function getActionConfig(rawAction) {
+  const action = rawAction && typeof rawAction === "object" && !Array.isArray(rawAction) ? rawAction : {};
+  const parsedDelay = Number(action.delaySeconds || 5);
+  return {
+    type: action.type,
+    recipientEmail: String(action.recipientEmail || "").trim(),
+    recipientEmails: Array.isArray(action.recipientEmails) ? action.recipientEmails.slice(0, 5000).map((email) => String(email).trim().toLowerCase()) : [],
+    recipientRows: Array.isArray(action.recipientRows) ? action.recipientRows.slice(0, 5000).map((row) => ({
+      email: String(row?.email || "").trim().toLowerCase(),
+      name: String(row?.name || "").trim().slice(0, 200),
+      fields: Object.fromEntries(Object.entries(row?.fields && typeof row.fields === "object" && !Array.isArray(row.fields) ? row.fields : {})
+        .filter(([key, value]) => /^[a-z][a-zA-Z0-9_]{0,59}$/.test(key) && ["string", "number", "boolean"].includes(typeof value))
+        .slice(0, 50)
+        .map(([key, value]) => [key, String(value).slice(0, 500)])),
+    })) : [],
+    recipientFileName: String(action.recipientFileName || "").trim().slice(0, 255),
+    recipientFileWarning: String(action.recipientFileWarning || "").trim().slice(0, 240),
+    recipientImportIssues: Array.isArray(action.recipientImportIssues) ? action.recipientImportIssues.slice(0, 5000).map((issue) => ({
+      row: Number.parseInt(issue?.row, 10) || 0,
+      email: String(issue?.email || "").slice(0, 254),
+      reason: String(issue?.reason || "Invalid email address").slice(0, 80),
+    })) : [],
+    recipientPhone: String(action.recipientPhone || "").trim(),
+    smsTemplateId: String(action.smsTemplateId || "").trim().slice(0, 100),
+    smsVariablesJson: String(action.smsVariablesJson || "{}").trim().slice(0, 5000),
+    subject: String(action.subject || "").trim(),
+    message: String(action.message || "").trim(),
+    forceSend: action.forceSend === true,
+    aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
+    aiPrompt: String(action.aiPrompt || "").trim(),
+    aiInput: String(action.aiInput || "").trim(),
+    aiDocumentWarning: String(action.aiDocumentWarning || "").slice(0, 240),
+    aiOutputFormat: action.aiOutputFormat === "rows" ? "rows" : "text",
+    sheetName: String(action.sheetName || "").trim().slice(0, 80),
+    agentModel: String(action.agentModel || "").trim().slice(0, 120),
+    agentInstructions: String(action.agentInstructions || "").trim().slice(0, 4000),
+    agentInput: String(action.agentInput || "").trim().slice(0, 15000),
+    agentTools: Array.isArray(action.agentTools)
+      ? [...new Set(action.agentTools.map((tool) => String(tool).trim()).filter((tool) => AGENT_TOOL_NAMES.includes(tool)))]
+      : [],
+    agentMemoryMode: action.agentMemoryMode === "buffer" ? "buffer" : "none",
+    agentMemoryKey: String(action.agentMemoryKey || "").trim().slice(0, 200),
+    agentMemoryWindow: Math.min(Math.max(Number.parseInt(action.agentMemoryWindow, 10) || 10, 2), 50),
+    agentOutputFormat: action.agentOutputFormat === "json" ? "json" : "text",
+    agentMaxTurns: Math.min(Math.max(Number.parseInt(action.agentMaxTurns, 10) || 5, 1), 10),
+    httpMethod: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "GET").toUpperCase())
+      ? String(action.httpMethod || "GET").toUpperCase()
+      : "GET",
+    httpUrl: String(action.httpUrl || "").trim(),
+    httpHeaders: String(action.httpHeaders || "").trim(),
+    httpBody: String(action.httpBody || "").trim(),
+    conditionSource: ["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"].includes(action.conditionSource)
+      ? action.conditionSource
+      : "last_output",
+    conditionOperator: ["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator)
+      ? action.conditionOperator
+      : "contains",
+    conditionValue: String(action.conditionValue || "").trim(),
+    delaySeconds: Number.isFinite(parsedDelay) ? Math.min(Math.max(parsedDelay, 1), 300) : 5,
+    tableSlug: String(action.tableSlug || "").trim().toLowerCase(),
+    tableOperation: ["append", "append_many"].includes(action.tableOperation) ? action.tableOperation : "read",
+    tableRowData: String(action.tableRowData || "").trim(),
+    valueOperation: ["set", "get", "delete"].includes(action.valueOperation) ? action.valueOperation : "set",
+    valueKey: String(action.valueKey || "").trim().toLowerCase(),
+    valueType: ["text", "number", "boolean", "json"].includes(action.valueType) ? action.valueType : "text",
+    valueData: String(action.valueData || "").trim(),
+  };
+}
+
 function getWorkflowInput(rawBody) {
   const body = rawBody && typeof rawBody === "object" ? rawBody : {};
   const triggerAt = body.triggerAt || null;
@@ -153,111 +226,17 @@ function getWorkflowInput(rawBody) {
     ? Number(new Intl.DateTimeFormat("en-US", { timeZone, day: "2-digit" }).format(new Date(triggerAt)))
     : null;
 
-  const actions = Array.isArray(body.actions) ? body.actions.map((rawAction) => {
-    const action = rawAction && typeof rawAction === "object" && !Array.isArray(rawAction) ? rawAction : {};
-    const parsedDelay = Number(action.delaySeconds || 5);
-    return {
-      type: action.type,
-      recipientEmail: String(action.recipientEmail || "").trim(),
-      recipientEmails: Array.isArray(action.recipientEmails) ? action.recipientEmails.slice(0, 5000).map((email) => String(email).trim().toLowerCase()) : [],
-      recipientRows: Array.isArray(action.recipientRows) ? action.recipientRows.slice(0, 5000).map((row) => ({
-        email: String(row?.email || "").trim().toLowerCase(),
-        name: String(row?.name || "").trim().slice(0, 200),
-        fields: Object.fromEntries(Object.entries(row?.fields && typeof row.fields === "object" && !Array.isArray(row.fields) ? row.fields : {})
-          .filter(([key, value]) => /^[a-z][a-zA-Z0-9_]{0,59}$/.test(key) && ["string", "number", "boolean"].includes(typeof value))
-          .slice(0, 50)
-          .map(([key, value]) => [key, String(value).slice(0, 500)])),
-      })) : [],
-      recipientFileName: String(action.recipientFileName || "").trim().slice(0, 255),
-      recipientFileWarning: String(action.recipientFileWarning || "").trim().slice(0, 240),
-      recipientImportIssues: Array.isArray(action.recipientImportIssues) ? action.recipientImportIssues.slice(0, 5000).map((issue) => ({
-        row: Number.parseInt(issue?.row, 10) || 0,
-        email: String(issue?.email || "").slice(0, 254),
-        reason: String(issue?.reason || "Invalid email address").slice(0, 80),
-      })) : [],
-      recipientPhone: String(action.recipientPhone || "").trim(),
-      smsTemplateId: String(action.smsTemplateId || "").trim().slice(0, 100),
-      smsVariablesJson: String(action.smsVariablesJson || "{}").trim().slice(0, 5000),
-      subject: String(action.subject || "").trim(),
-      message: String(action.message || "").trim(),
-      forceSend: action.forceSend === true,
-      aiMode: ["summarize", "action_items", "classify", "custom"].includes(action.aiMode) ? action.aiMode : "summarize",
-      aiPrompt: String(action.aiPrompt || "").trim(),
-      aiInput: String(action.aiInput || "").trim(),
-      aiDocumentWarning: String(action.aiDocumentWarning || "").slice(0, 240),
-      aiOutputFormat: action.aiOutputFormat === "rows" ? "rows" : "text",
-      sheetName: String(action.sheetName || "").trim().slice(0, 80),
-      agentModel: String(action.agentModel || "").trim().slice(0, 120),
-      agentInstructions: String(action.agentInstructions || "").trim().slice(0, 4000),
-      agentInput: String(action.agentInput || "").trim().slice(0, 15000),
-      agentTools: Array.isArray(action.agentTools)
-        ? [...new Set(action.agentTools.map((tool) => String(tool).trim()).filter((tool) => AGENT_TOOL_NAMES.includes(tool)))]
-        : [],
-      agentMemoryMode: action.agentMemoryMode === "buffer" ? "buffer" : "none",
-      agentMemoryKey: String(action.agentMemoryKey || "").trim().slice(0, 200),
-      agentMemoryWindow: Math.min(Math.max(Number.parseInt(action.agentMemoryWindow, 10) || 10, 2), 50),
-      agentOutputFormat: action.agentOutputFormat === "json" ? "json" : "text",
-      agentMaxTurns: Math.min(Math.max(Number.parseInt(action.agentMaxTurns, 10) || 5, 1), 10),
-      httpMethod: ["GET", "POST", "PUT", "PATCH", "DELETE"].includes(String(action.httpMethod || "GET").toUpperCase())
-        ? String(action.httpMethod || "GET").toUpperCase()
-        : "GET",
-      httpUrl: String(action.httpUrl || "").trim(),
-      httpHeaders: String(action.httpHeaders || "").trim(),
-      httpBody: String(action.httpBody || "").trim(),
-      conditionSource: ["last_output", "ai_output", "agent_output", "http_body", "trigger_payload"].includes(action.conditionSource)
-        ? action.conditionSource
-        : "last_output",
-      conditionOperator: ["contains", "not_contains", "equals", "not_equals", "not_empty"].includes(action.conditionOperator)
-        ? action.conditionOperator
-        : "contains",
-      conditionValue: String(action.conditionValue || "").trim(),
-      delaySeconds: Number.isFinite(parsedDelay) ? Math.min(Math.max(parsedDelay, 1), 300) : 5,
-      tableSlug: String(action.tableSlug || "").trim().toLowerCase(),
-      tableOperation: ["append", "append_many"].includes(action.tableOperation) ? action.tableOperation : "read",
-      tableRowData: String(action.tableRowData || "").trim(),
-      valueOperation: ["set", "get", "delete"].includes(action.valueOperation) ? action.valueOperation : "set",
-      valueKey: String(action.valueKey || "").trim().toLowerCase(),
-      valueType: ["text", "number", "boolean", "json"].includes(action.valueType) ? action.valueType : "text",
-      valueData: String(action.valueData || "").trim(),
-    };
-  }) : [];
+  const actions = Array.isArray(body.actions) ? body.actions.map(getActionConfig) : [];
 
   // Keep workflows created with the old email-reminder form working.
   if (actions.length === 0 && legacyEmail) {
-    actions.push({
+    actions.push(getActionConfig({
       type: "email",
       recipientEmail: legacyEmail,
       subject: `AutoFlowAI reminder: ${body.name || "Workflow"}`,
       message: body.description || "Your workflow is due.",
       forceSend: false,
-      aiMode: "summarize",
-      aiPrompt: "",
-      aiInput: "",
-      agentModel: "",
-      agentInstructions: "",
-      agentInput: "",
-      agentTools: [],
-      agentMemoryMode: "none",
-      agentMemoryKey: "",
-      agentMemoryWindow: 10,
-      agentOutputFormat: "text",
-      agentMaxTurns: 5,
-      httpMethod: "GET",
-      httpUrl: "",
-      httpHeaders: "",
-      httpBody: "",
-      conditionSource: "last_output",
-      conditionOperator: "contains",
-      conditionValue: "",
-      delaySeconds: 5,
-      tableSlug: "",
-      tableOperation: "read",
-      tableRowData: "",
-      valueOperation: "set",
-      valueKey: "",
-      valueType: "text",
-      valueData: "",
-    });
+    }));
   }
 
   if (triggerMode === "schedule" && !triggerAt) {
@@ -449,7 +428,7 @@ async function getWorkflows(req, res, next) {
     }
     res.json(workflows.map((workflow) => workflow._doc.accessRole === "member" ? hideMemberWorkflowDetails(workflow) : workflow));
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -466,7 +445,7 @@ async function getWorkflow(req, res, next) {
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : access?.role;
     res.json(workflow._doc.accessRole === "member" ? hideMemberWorkflowDetails(workflow) : workflow);
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -487,45 +466,8 @@ async function updateWorkflow(req, res, next) {
 
     const previousTriggerTime = existingWorkflow.triggerAt ? existingWorkflow.triggerAt.getTime() : null;
     const nextTriggerTime = input.triggerAt ? new Date(input.triggerAt).getTime() : null;
-    const oldActions = JSON.stringify(existingWorkflow.actions.map((action) => ({
-      type: action.type,
-      recipientEmail: action.recipientEmail,
-      recipientPhone: action.recipientPhone,
-      subject: action.subject,
-      message: action.message,
-      forceSend: Boolean(action.forceSend),
-      aiMode: action.aiMode || "summarize",
-      aiPrompt: action.aiPrompt || "",
-      aiInput: action.aiInput || "",
-      aiDocumentWarning: action.aiDocumentWarning || "",
-      aiOutputFormat: action.aiOutputFormat || "text",
-      sheetName: action.sheetName || "",
-      agentModel: action.agentModel || "",
-      agentInstructions: action.agentInstructions || "",
-      agentInput: action.agentInput || "",
-      agentTools: action.agentTools || [],
-      agentMemoryMode: action.agentMemoryMode || "none",
-      agentMemoryKey: action.agentMemoryKey || "",
-      agentMemoryWindow: action.agentMemoryWindow || 10,
-      agentOutputFormat: action.agentOutputFormat || "text",
-      agentMaxTurns: action.agentMaxTurns || 5,
-      httpMethod: action.httpMethod || "GET",
-      httpUrl: action.httpUrl || "",
-      httpHeaders: action.httpHeaders || "",
-      httpBody: action.httpBody || "",
-      conditionSource: action.conditionSource || "last_output",
-      conditionOperator: action.conditionOperator || "contains",
-      conditionValue: action.conditionValue || "",
-      delaySeconds: action.delaySeconds || 5,
-      tableSlug: action.tableSlug || "",
-      tableOperation: action.tableOperation || "read",
-      tableRowData: action.tableRowData || "",
-      valueOperation: action.valueOperation || "set",
-      valueKey: action.valueKey || "",
-      valueType: action.valueType || "text",
-      valueData: action.valueData || "",
-    })));
-    const newActions = JSON.stringify(input.actions);
+    const oldActions = JSON.stringify(existingWorkflow.actions.map((action) => getActionConfig(action)));
+    const newActions = JSON.stringify(input.actions.map((action) => getActionConfig(action)));
     if (previousTriggerTime === nextTriggerTime && existingWorkflow.recurrence === input.recurrence && existingWorkflow.timeZone === input.timeZone) {
       input.recurrenceDayOfMonth = existingWorkflow.recurrenceDayOfMonth;
     }
@@ -580,7 +522,7 @@ async function deleteWorkflow(req, res, next) {
     await ExecutionHistory.updateMany({ workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" }, { $set: { status: "Cancelled", error: "The workflow was deleted before the companion opened this call." } });
     res.json({ message: "Workflow deleted successfully." });
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -601,7 +543,7 @@ async function moveWorkflow(req, res, next) {
     workflow._doc.accessRole = "owner";
     res.json(workflow);
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -630,50 +572,13 @@ async function duplicateWorkflow(req, res, next) {
       recurrence: "once",
       timeZone: source.timeZone || "UTC",
       notificationEmail: "",
-      actions: source.actions.map((action) => ({
-        type: action.type,
-        recipientEmail: action.recipientEmail,
-        recipientPhone: action.recipientPhone,
-        subject: action.subject,
-        message: action.message,
-        forceSend: Boolean(action.forceSend),
-        aiMode: action.aiMode || "summarize",
-        aiPrompt: action.aiPrompt || "",
-        aiInput: action.aiInput || "",
-        aiDocumentWarning: action.aiDocumentWarning || "",
-        aiOutputFormat: action.aiOutputFormat || "text",
-        sheetName: action.sheetName || "",
-        agentModel: action.agentModel || "",
-        agentInstructions: action.agentInstructions || "",
-        agentInput: action.agentInput || "",
-        agentTools: action.agentTools || [],
-        agentMemoryMode: action.agentMemoryMode || "none",
-        agentMemoryKey: action.agentMemoryKey || "",
-        agentMemoryWindow: action.agentMemoryWindow || 10,
-        agentOutputFormat: action.agentOutputFormat || "text",
-        agentMaxTurns: action.agentMaxTurns || 5,
-        httpMethod: action.httpMethod || "GET",
-        httpUrl: action.httpUrl || "",
-        httpHeaders: action.httpHeaders || "",
-        httpBody: action.httpBody || "",
-        conditionSource: action.conditionSource || "last_output",
-        conditionOperator: action.conditionOperator || "contains",
-        conditionValue: action.conditionValue || "",
-        delaySeconds: action.delaySeconds || 5,
-        tableSlug: action.tableSlug || "",
-        tableOperation: action.tableOperation || "read",
-        tableRowData: action.tableRowData || "",
-        valueOperation: action.valueOperation || "set",
-        valueKey: action.valueKey || "",
-        valueType: action.valueType || "text",
-        valueData: action.valueData || "",
-      })),
+      actions: source.actions.map((action) => getActionConfig(action)),
       visualGraph: source.visualGraph || { nodes: [], edges: [] },
     });
     copy._doc.accessRole = "owner";
     res.status(201).json(copy);
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -692,7 +597,7 @@ async function regenerateWebhookToken(req, res, next) {
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
     res.json(workflow);
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -721,7 +626,7 @@ async function runWorkflowNow(req, res, next) {
       : `Workflow "${workflow.name}" ran successfully.`;
     res.json({ message, workflow, results, summaryOutput });
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -770,7 +675,7 @@ async function chatWithWorkflow(req, res, next) {
       sessionId,
     });
   } catch (error) {
-    res.status(500).json({ message: "Internal server error", error: error.message });
+    next(error);
   }
 }
 
@@ -932,5 +837,5 @@ async function markCallOpened(req, res, next) {
 }
 
 module.exports = {
-  createWorkflow, getWorkflowInput, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened, hasPersonalDataReferences,
+  createWorkflow, getWorkflowInput, getActionConfig, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened, hasPersonalDataReferences,
 };

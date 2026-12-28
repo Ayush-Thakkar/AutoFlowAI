@@ -1,6 +1,8 @@
 const mongoose = require("mongoose");
 const Workspace = require("../models/Workspace");
 const Workflow = require("../models/Workflow");
+const Template = require("../models/Template");
+const Spreadsheet = require("../models/Spreadsheet");
 const StoredValue = require("../models/StoredValue");
 const PartnerInvite = require("../models/PartnerInvite");
 const User = require("../models/User");
@@ -85,6 +87,41 @@ async function deleteWorkspace(req, res, next) {
       movedCount = result.modifiedCount;
     } else {
       await StoredValue.deleteMany({ owner: req.user._id, workspace: workspace._id });
+    }
+
+    // Keep the owner's templates and spreadsheets accessible after their
+    // workspace is removed by moving them to the destination/remaining workspace.
+    const fallbackWorkspace = target || await Workspace.findOne({ owner: req.user._id, _id: { $ne: workspace._id } }).select("_id").lean();
+    if (fallbackWorkspace) {
+      await Template.updateMany({ owner: req.user._id, workspace: workspace._id }, { $set: { workspace: fallbackWorkspace._id } });
+      await Spreadsheet.updateMany({ owner: req.user._id, workspace: workspace._id }, { $set: { workspace: fallbackWorkspace._id } });
+    } else {
+      await Template.updateMany({ owner: req.user._id, workspace: workspace._id }, { $set: { workspace: null } });
+    }
+
+    // Collaborator templates created from shared workflows in this workspace
+    // belong to those collaborators, so keep them in their own workspace.
+    const collaboratorTemplates = await Template.find({ workspace: workspace._id, owner: { $ne: req.user._id } }).select("owner").lean();
+    for (const ownerId of new Set(collaboratorTemplates.map((item) => String(item.owner)))) {
+      const collaboratorWorkspace = await Workspace.findOne({ owner: ownerId, _id: { $ne: workspace._id } }).sort({ createdAt: 1 }).select("_id").lean();
+      await Template.updateMany(
+        { workspace: workspace._id, owner: ownerId },
+        { $set: { workspace: collaboratorWorkspace?._id || null } }
+      );
+    }
+
+    // Reassign (or remove) any remaining spreadsheets that still reference the
+    // deleted workspace so they do not become orphaned records.
+    const remainingSpreadsheets = await Spreadsheet.find({ workspace: workspace._id }).select("owner").lean();
+    for (const ownerId of new Set(remainingSpreadsheets.map((item) => String(item.owner)))) {
+      const ownerWorkspace = ownerId === String(req.user._id)
+        ? fallbackWorkspace
+        : await Workspace.findOne({ owner: ownerId, _id: { $ne: workspace._id } }).sort({ createdAt: 1 }).select("_id").lean();
+      if (ownerWorkspace) {
+        await Spreadsheet.updateMany({ workspace: workspace._id, owner: ownerId }, { $set: { workspace: ownerWorkspace._id } });
+      } else {
+        await Spreadsheet.deleteMany({ workspace: workspace._id, owner: ownerId });
+      }
     }
 
     await PartnerInvite.deleteMany({ owner: req.user._id, workspace: workspace._id });

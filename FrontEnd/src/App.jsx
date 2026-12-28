@@ -4,6 +4,7 @@ import logo from "../Logo.png";
 import AssistantMessageContent from "./components/AssistantMessageContent.jsx";
 import { readEmailRecipientFile } from "./utils/emailRecipientFile.js";
 import { extractAiDocument } from "./utils/documentUpload.js";
+import { randomUuid } from "./utils/randomId.js";
 const LandingPage = lazy(() => import("./components/LandingPage.jsx"));
 const WorkflowCanvas = lazy(() => import("./components/WorkflowCanvas.jsx"));
 const PersonalPanel = lazy(() => import("./components/PersonalPanel.jsx"));
@@ -64,8 +65,8 @@ const browserTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC
 const emptyForm = { name: "", description: "", category: "General", tagsText: "", status: "Active", triggerMode: "manual", triggerAt: "", recurrence: "once", timeZone: browserTimeZone, actions: [], visualGraph: { nodes: [], edges: [] } };
 const INITIAL_ASSISTANT_MESSAGES = [{ role: "assistant", content: "Hi! I can answer any question and manage your workflows, steps, variables, data tables, or autofixes immediately. What would you like to do?" }];
 const THEME_OPTIONS = [
-  { id: "light", name: "Light", note: "Clean and bright", colors: ["#ffffff", "#f0efff", "#6558d0"] },
-  { id: "dark", name: "Dark", note: "Cool charcoal", colors: ["#11151d", "#252c38", "#8c80f0"] },
+  { id: "light", name: "Light", note: "Pearl, ink navy, coral", colors: ["#f4f1ea", "#ffffff", "#ff5a4e"] },
+  { id: "dark", name: "Dark", note: "Ink navy, pearl, coral", colors: ["#141b2d", "#222e4b", "#ff5a4e"] },
   { id: "coffee", name: "Coffee", note: "Roast, cream, copper", colors: ["#241a15", "#f0dfc8", "#c38450"] },
   { id: "olive", name: "Olive", note: "Olive, soft sage, muted gold", colors: ["#1e2a21", "#dce5d4", "#829768"] },
   { id: "orange", name: "Orange", note: "White, orange, ink", colors: ["#ffffff", "#f07832", "#29211b"] },
@@ -166,7 +167,7 @@ function buildCustomTemplate(template) {
     recurrence: template.recurrence || "once",
     timeZone: template.timeZone || timeZone,
     actions: (template.actions || []).map((action) => ({
-      clientKey: crypto.randomUUID(),
+      clientKey: randomUuid(),
       ...defaultActionData(action.type, label),
       ...serializeAction(action),
       type: action.type,
@@ -237,6 +238,11 @@ function App() {
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [activePage, setActivePage] = useState("workflows");
   const [builderTab, setBuilderTab] = useState("editor");
+  const [simulationInput, setSimulationInput] = useState("{}");
+  const [simulationMocks, setSimulationMocks] = useState("{}");
+  const [simulationResult, setSimulationResult] = useState(null);
+  const [simulationBusy, setSimulationBusy] = useState(false);
+  const [simulationError, setSimulationError] = useState("");
   const [personalTab, setPersonalTab] = useState("credentials");
   const [spreadsheets, setSpreadsheets] = useState([]);
   const [personalBusy, setPersonalBusy] = useState(false);
@@ -287,7 +293,7 @@ function App() {
   const [chatError, setChatError] = useState("");
   const [copiedOutput, setCopiedOutput] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") || "light");
+  const [theme, setTheme] = useState(() => localStorage.getItem("autoflow-theme") || "dark");
   const workflowLoadRef = useRef(0);
   const templateLoadRef = useRef(0);
   const personalTabLoadRef = useRef(0);
@@ -554,7 +560,7 @@ function App() {
 
       const imported = validTemplates.map((item) => ({
         ...templateForTransfer(item),
-        id: `local-${crypto.randomUUID()}`,
+        id: `local-${randomUuid()}`,
         workspace: activeWorkspace.id,
         sourceWorkflow: null,
         createdAt: new Date().toISOString(),
@@ -635,158 +641,202 @@ function App() {
   }
 
   async function createPersonalCredential(payload) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.post("/personal/credentials", payload);
+      if (generation !== sessionGenerationRef.current) return false;
       setPersonalMessage("Credential saved.");
       await loadPersonalTab("credentials");
-      return true;
+      return generation === sessionGenerationRef.current;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
       return false;
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function deletePersonalCredential(id) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.delete(`/personal/credentials/${id}`);
+      if (generation !== sessionGenerationRef.current) return;
       setPersonalMessage("Credential removed.");
       await loadPersonalTab("credentials");
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function clearPersonalNodeExecutions() {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.delete("/personal/executions");
+      if (generation !== sessionGenerationRef.current) return;
       setNodeExecutions([]);
       setPersonalMessage("Node test execution history cleared.");
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function createPersonalVariable(payload) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.post("/personal/variables", payload);
+      if (generation !== sessionGenerationRef.current) return false;
       setPersonalMessage(`Variable {{var.${payload.key.trim()}}} saved.`);
       await loadPersonalTab("variables");
-      return true;
+      return generation === sessionGenerationRef.current;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
       return false;
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function deletePersonalVariable(id) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.delete(`/personal/variables/${id}`);
+      if (generation !== sessionGenerationRef.current) return;
       setPersonalMessage("Variable deleted.");
       await loadPersonalTab("variables");
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function createPersonalTable(payload) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       const { data } = await api.post("/personal/tables", payload);
+      if (generation !== sessionGenerationRef.current) return null;
       setPersonalMessage(`Data table "${data.name}" created.`);
       await loadPersonalTab("tables");
-      return data;
+      return generation === sessionGenerationRef.current ? data : null;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
       return null;
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function addPersonalTableRow(tableId, row) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.post(`/personal/tables/${tableId}/rows`, { row });
+      if (generation !== sessionGenerationRef.current) return false;
       await loadPersonalTab("tables");
-      return true;
+      return generation === sessionGenerationRef.current;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
       return false;
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function deletePersonalTableRow(tableId, rowId) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.delete(`/personal/tables/${tableId}/rows/${rowId}`);
+      if (generation !== sessionGenerationRef.current) return false;
       await loadPersonalTab("tables");
+      return generation === sessionGenerationRef.current;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
+      return false;
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
+    }
+  }
+
+  async function updatePersonalTable(tableId, payload) {
+    const generation = sessionGenerationRef.current;
+    setPersonalBusy(true);
+    setPersonalError("");
+    try {
+      await api.patch("/personal/tables/" + tableId, payload);
+      if (generation !== sessionGenerationRef.current) return false;
+      await loadPersonalTab("tables");
+      return generation === sessionGenerationRef.current;
+    } catch (error) {
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(error));
+      return false;
+    } finally {
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function deletePersonalTable(tableId) {
+    const generation = sessionGenerationRef.current;
     setPersonalBusy(true);
     setPersonalError("");
     try {
       await api.delete(`/personal/tables/${tableId}`);
+      if (generation !== sessionGenerationRef.current) return false;
       setPersonalMessage("Data table deleted.");
       await loadPersonalTab("tables");
+      return generation === sessionGenerationRef.current;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
+      return false;
     } finally {
-      setPersonalBusy(false);
+      if (generation === sessionGenerationRef.current) setPersonalBusy(false);
     }
   }
 
   async function diagnosePersonalAutofix(workflowId) {
+    const generation = sessionGenerationRef.current;
     setPersonalError("");
     try {
       const { data } = await api.post(`/personal/autofix/${workflowId}/diagnose`);
+      if (generation !== sessionGenerationRef.current) return null;
       return data;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
       return null;
     }
   }
 
   async function applyPersonalAutofix(workflowId, proposedPatch) {
+    const generation = sessionGenerationRef.current;
     setPersonalError("");
     try {
       const { data } = await api.post(`/personal/autofix/${workflowId}/apply`, { proposedPatch });
+      if (generation !== sessionGenerationRef.current) return false;
       setPersonalMessage(data.message);
       await loadPersonalTab("autofix");
+      if (generation !== sessionGenerationRef.current) return false;
       await loadWorkflows(activeWorkspace?.id);
-      return true;
+      return generation === sessionGenerationRef.current;
     } catch (requestError) {
-      setPersonalError(friendlyError(requestError));
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(requestError));
       return false;
     }
   }
@@ -950,6 +1000,7 @@ function App() {
     setNodeExecutions([]);
     setVariables([]);
     setTables([]);
+    setSpreadsheets([]);
     setAutofixCandidates([]);
     setInlineExecHistory([]);
     setAssistantMessages(INITIAL_ASSISTANT_MESSAGES);
@@ -1262,11 +1313,11 @@ function App() {
     setEditing(workflow);
     const existingActions = workflow.actions?.length
       ? workflow.actions.map((action) => ({
-        clientKey: crypto.randomUUID(),
+        clientKey: randomUuid(),
         ...serializeAction(action),
       }))
       : workflow.notificationEmail ? [{
-        clientKey: crypto.randomUUID(),
+        clientKey: randomUuid(),
         ...defaultActionData("email", workflow.name),
         type: "email",
         recipientEmail: workflow.notificationEmail,
@@ -1386,6 +1437,20 @@ function App() {
     } catch (requestError) { setError(friendlyError(requestError)); }
   }
 
+  async function runSimulation() {
+    setSimulationError("");
+    setSimulationResult(null);
+    try {
+      const payload = JSON.parse(simulationInput || "{}");
+      const mocks = JSON.parse(simulationMocks || "{}");
+      if (!mocks || typeof mocks !== "object" || Array.isArray(mocks)) throw new Error("Mocks must be a JSON object keyed by step number starting at zero.");
+      setSimulationBusy(true);
+      const { data } = await api.post("/workflows/simulate", { actions: form.actions, payload, mocks, workflowName: form.name, triggerMode: form.triggerMode });
+      setSimulationResult(data);
+    } catch (error) { setSimulationError(error.response?.data?.message || error.message); }
+    finally { setSimulationBusy(false); }
+  }
+
   async function runWorkflowNow(workflow) {
     if (runningWorkflowId) return;
     const generation = sessionGenerationRef.current;
@@ -1453,7 +1518,7 @@ function App() {
   function openWorkflowChat(workflow) {
     sessionGenerationRef.current += 1;
     setChatWorkflow(workflow);
-    setChatSessionId(crypto.randomUUID ? crypto.randomUUID() : `chat-${Date.now()}`);
+    setChatSessionId(randomUuid());
     setChatMessages([]);
     setChatInput("");
     setChatError("");
@@ -1572,39 +1637,55 @@ function App() {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file) return;
+    const generation = sessionGenerationRef.current;
     try {
       const { text, truncated } = await extractAiDocument(file);
+      if (generation !== sessionGenerationRef.current) return;
       updateAction(clientKey, { aiInput: text, aiDocumentWarning: truncated ? "Document exceeded 15,000 characters. Only the first 15,000 characters were imported." : "" });
       if (truncated) setError("Document input was limited to 15,000 characters.");
-    } catch (error) { setError(error.message); }
+    } catch (error) {
+      if (generation === sessionGenerationRef.current) setError(error.message);
+    }
   }
 
   async function downloadSpreadsheet(id, format, name) {
+    const generation = sessionGenerationRef.current;
     try {
       const response = await api.get("/personal/spreadsheets/" + id + "/download?format=" + format, { responseType: "blob" });
+      if (generation !== sessionGenerationRef.current) return;
       const url = URL.createObjectURL(response.data);
       const link = document.createElement("a");
       link.href = url;
       link.download = (name || "spreadsheet").replace(/[^a-z0-9_-]/gi, "_") + "." + format;
       link.click();
       URL.revokeObjectURL(url);
-    } catch (error) { setPersonalError(friendlyError(error)); }
+    } catch (error) {
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(error));
+    }
   }
 
   async function deleteSpreadsheet(id) {
+    const generation = sessionGenerationRef.current;
     try {
       await api.delete("/personal/spreadsheets/" + id);
+      if (generation !== sessionGenerationRef.current) return;
       await loadPersonalTab("spreadsheets");
-    } catch (error) { setPersonalError(friendlyError(error)); }
+    } catch (error) {
+      if (generation === sessionGenerationRef.current) setPersonalError(friendlyError(error));
+    }
   }
 
   async function readSpreadsheet(id) {
+    const generation = sessionGenerationRef.current;
     const { data } = await api.get("/personal/spreadsheets/" + id);
+    if (generation !== sessionGenerationRef.current) throw new Error("Your session changed. Please try again.");
     return data;
   }
 
   async function saveSpreadsheet(id, rows) {
+    const generation = sessionGenerationRef.current;
     const { data } = await api.put("/personal/spreadsheets/" + id, { rows });
+    if (generation !== sessionGenerationRef.current) throw new Error("Your session changed. Please try again.");
     await loadPersonalTab("spreadsheets");
     return data;
   }
@@ -1667,7 +1748,7 @@ function App() {
       ...current,
       visualGraph: { nodes: [], edges: [] },
       actions: [...current.actions, {
-        clientKey: crypto.randomUUID(),
+        clientKey: randomUuid(),
         ...defaultActionData(type, current.name),
         type,
       }],
@@ -1812,7 +1893,7 @@ function App() {
       if (templateMode) {
         const data = templateWithoutRuntimeFields({
           ...saveInput,
-          id: `local-${crypto.randomUUID()}`,
+          id: `local-${randomUuid()}`,
           workspace: activeWorkspace.id,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
@@ -1940,7 +2021,7 @@ function App() {
     try {
       const data = templateWithoutRuntimeFields({
         ...workflowForTemplate,
-        id: `local-${crypto.randomUUID()}`,
+        id: `local-${randomUuid()}`,
         workspace: activeWorkspace.id,
         sourceWorkflow: workflowForTemplate._id || null,
         tags: workflowForTemplate.tags || [],
@@ -2256,6 +2337,7 @@ function App() {
               onAddTableRow={addPersonalTableRow}
               onDeleteTableRow={deletePersonalTableRow}
               onDeleteTable={deletePersonalTable}
+              onUpdateTable={updatePersonalTable}
               onDiagnoseAutofix={diagnosePersonalAutofix}
               onApplyAutofix={applyPersonalAutofix}
               onOpenAssistant={() => setActivePage("assistant")}
@@ -2298,6 +2380,7 @@ function App() {
                   <button type="button" role="tab" aria-selected={builderTab === "editor"} className={builderTab === "editor" ? "selected" : ""} onClick={() => setBuilderTab("editor")}><WorkflowIcon size={13} /> Editor</button>
                   <button type="button" role="tab" aria-selected={builderTab === "evaluator"} className={builderTab === "evaluator" ? "selected" : ""} onClick={() => setBuilderTab("evaluator")}><FlaskConical size={13} /> Evaluator</button>
                   <button type="button" role="tab" aria-selected={builderTab === "executioner"} className={builderTab === "executioner" ? "selected" : ""} onClick={() => setBuilderTab("executioner")}><Play size={13} /> Executioner</button>
+                  <button type="button" role="tab" aria-selected={builderTab === "simulate"} className={builderTab === "simulate" ? "selected" : ""} onClick={() => { setBuilderTab("simulate"); setSimulationResult(null); }}><FlaskConical size={13} /> Simulate</button>
                 </div>
                 {builderTab === "editor" && (
                   <div className="builder-mode-switch" role="group" aria-label="Builder mode">
@@ -2507,6 +2590,28 @@ function App() {
               </div>
             )}
 
+            {builderTab === "simulate" && <section className="workflow-section personal-card">
+              <h2>Workflow Simulation</h2>
+              <p>Preview your current draft using sample data. AI, Agent and HTTP outputs come from your mocks. No external actions run or changes are saved.</p>
+              <label className="form-label">Trigger input (JSON)
+                <textarea rows={4} value={simulationInput} onChange={e => setSimulationInput(e.target.value)} />
+              </label>
+              <label className="form-label">Mock outputs (JSON)
+                <textarea rows={4} value={simulationMocks} onChange={e => setSimulationMocks(e.target.value)} placeholder={'{"0":"URGENT","1":{"status":"ok"}}'} />
+                <small>Use zero-based step indexes for AI, Agent and HTTP. HTTP can also use {"{ \"status\": 200, \"body\": \"sample\" }"}.</small>
+              </label>
+              <ol>{form.actions.map((action, index) => <li key={action.clientKey || index}>{index}: {actionLabel(action.type)}</li>)}</ol>
+              <button type="button" className="primary-button" disabled={simulationBusy || !form.actions.length} onClick={runSimulation}>{simulationBusy ? "Simulating…" : "Run simulation"}</button>
+              {simulationError && <p role="alert">{simulationError}</p>}
+              {simulationResult && <div><h3>{simulationResult.status}</h3>
+                {simulationResult.steps.map(step => <article className="personal-subcard" key={step.index}>
+                  <h4>{step.index + 1}. {actionLabel(step.type)} · {step.status}</h4>
+                  {step.detail && <p>{step.detail}</p>}
+                  <strong>Input</strong><pre style={{ whiteSpace: "pre-wrap" }}>{step.input || "—"}</pre>
+                  <strong>Output</strong><pre style={{ whiteSpace: "pre-wrap" }}>{step.output || "—"}</pre>
+                </article>)}
+              </div>}
+            </section>}
             {builderTab === "executioner" && (
               <div className="executioner-page">
                 <section className="workflow-section personal-card">
@@ -2577,7 +2682,7 @@ function App() {
 
       {historyWorkflow && <div className="modal-backdrop account-modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setHistoryWorkflow(null); }}><section className="modal history-modal" role="dialog" aria-modal="true" aria-labelledby="history-title"><div className="modal-heading"><div><span className="modal-kicker">ACTIVITY</span><h2 id="history-title">Run history</h2><p className="modal-description">Recent activity for “{historyWorkflow.name}”. A call marked opened was handed to your computer’s phone app.</p></div><button className="icon-button" onClick={() => setHistoryWorkflow(null)} aria-label="Close history"><X size={18} /></button></div>{historyLoading ? <div className="history-empty">Loading activity…</div> : historyItems.length === 0 ? <div className="history-empty">No runs have been recorded for this workflow yet.</div> : <div className="history-list">{historyItems.map((entry) => <article className="history-entry" key={entry._id}><span className={`history-status history-status-${entry.status.toLowerCase()}`}>{entry.status === "Ready" ? "Call ready" : entry.status === "Opened" ? "Call opened" : entry.status}</span><div className="history-entry-copy"><strong>{actionLabel(entry.actionType)} · {entry.recipient || "No recipient"}{entry.triggerType === "manual" ? " · Manual" : entry.triggerType === "webhook" ? " · Webhook" : entry.triggerType === "chat" ? " · Chat" : ""}{Number.isFinite(entry.durationMs) && entry.durationMs > 0 ? ` · ${entry.durationMs}ms` : ""}</strong><small>{entry.triggerType === "manual" ? "Triggered" : entry.triggerType === "webhook" ? "Webhook" : entry.triggerType === "chat" ? "Chat" : "Scheduled"} {formatDateTime(entry.scheduledFor)} · Attempted {formatDateTime(entry.attemptedAt)}</small>{entry.error && <p>{entry.error}</p>}{entry.output && <pre className="ai-output-preview">{entry.output}</pre>}<AgentToolTrace trace={entry.toolTrace} /></div></article>)}</div>}<div className="modal-actions"><button className="secondary-button" onClick={() => setHistoryWorkflow(null)}>Close</button></div></section></div>}
 
-      {workspacePendingDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title"><div className="modal-heading"><div><span className="modal-kicker">DELETE WORKSPACE</span><h2 id="workspace-delete-title">Delete “{workspacePendingDelete.name}”?</h2><p className="modal-description">The workspace will be removed. Its workflows will stay in your account.</p></div><button className="icon-button" onClick={() => setWorkspacePendingDelete(null)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}{workspacePendingDelete.workflowCount > 0 && <label className="form-label">Move {workspacePendingDelete.workflowCount} workflow{workspacePendingDelete.workflowCount === 1 ? "" : "s"} to<select value={workspaceDeleteTarget} onChange={(event) => setWorkspaceDeleteTarget(event.target.value)}>{workspaces.filter((workspace) => workspace.isOwner && workspace.id !== workspacePendingDelete.id).map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>}<div className="modal-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => { setWorkspacePendingDelete(null); setWorkspaceError(""); }}>Cancel</button><button className="primary-button danger-button" disabled={workspaceActionSaving || (workspacePendingDelete.workflowCount > 0 && !workspaceDeleteTarget)} onClick={confirmWorkspaceDelete}>{workspaceActionSaving ? "Deleting…" : "Delete workspace"}</button></div></section></div>}
+      {workspacePendingDelete && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop"><section className="modal workspace-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workspace-delete-title"><div className="modal-heading"><div><span className="modal-kicker">DELETE WORKSPACE</span><h2 id="workspace-delete-title">Delete “{workspacePendingDelete.name}”?</h2><p className="modal-description">Workflows will be moved to the selected workspace. Templates and spreadsheets are moved to a remaining workspace where possible. Spreadsheets without a remaining workspace are deleted. Workspace stored values and invitations are removed.</p></div><button className="icon-button" onClick={() => setWorkspacePendingDelete(null)} aria-label="Close"><X size={18} /></button></div>{workspaceError && <div className="settings-error" role="alert">{workspaceError}</div>}{workspacePendingDelete.workflowCount > 0 && <label className="form-label">Move {workspacePendingDelete.workflowCount} workflow{workspacePendingDelete.workflowCount === 1 ? "" : "s"} to<select value={workspaceDeleteTarget} onChange={(event) => setWorkspaceDeleteTarget(event.target.value)}>{workspaces.filter((workspace) => workspace.isOwner && workspace.id !== workspacePendingDelete.id).map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></label>}<div className="modal-actions"><button className="secondary-button" disabled={workspaceActionSaving} onClick={() => { setWorkspacePendingDelete(null); setWorkspaceError(""); }}>Cancel</button><button className="primary-button danger-button" disabled={workspaceActionSaving || (workspacePendingDelete.workflowCount > 0 && !workspaceDeleteTarget)} onClick={confirmWorkspaceDelete}>{workspaceActionSaving ? "Deleting…" : "Delete workspace"}</button></div></section></div>}
 
       {workflowForTemplate && <div className="modal-backdrop account-modal-backdrop workspace-confirm-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !workflowTemplateBusy) { setWorkflowForTemplate(null); setWorkflowTemplateMessage(""); } }}><section className="modal workflow-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="workflow-template-title"><div className="modal-heading"><div><span className="modal-kicker">USE AS TEMPLATE</span><h2 id="workflow-template-title">Use “{workflowForTemplate.name}” as a template?</h2><p className="modal-description">Its current saved configuration will be saved as a reusable template in this workspace. You can create another template after you edit and save the workflow again.</p></div><button className="icon-button" disabled={workflowTemplateBusy} onClick={() => { setWorkflowForTemplate(null); setWorkflowTemplateMessage(""); }} aria-label="Close"><X size={18} /></button></div>{workflowTemplateMessage && <div className="settings-error" role="alert">{workflowTemplateMessage}</div>}<div className="modal-actions"><button className="secondary-button" disabled={workflowTemplateBusy} onClick={() => { setWorkflowForTemplate(null); setWorkflowTemplateMessage(""); }}>Cancel</button><button className="primary-button" disabled={workflowTemplateBusy} onClick={createTemplateFromWorkflow}>{workflowTemplateBusy ? "Creating…" : "Create template"}</button></div></section></div>}
 

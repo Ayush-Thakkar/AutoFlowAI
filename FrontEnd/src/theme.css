@@ -1,0 +1,1002 @@
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  color: #f4f1ea;
+  background: #141b2d;
+  --theme-page: #141b2d;
+  --theme-surface: #1b2540;
+  --theme-raised: #222e4b;
+  --theme-field: #111a2e;
+  --theme-text: #f4f1ea;
+  --theme-muted: #b6bfd0;
+  --theme-border: rgba(201, 211, 235, 0.15);
+  --theme-accent: #ff5a4e;
+  --theme-accent-soft: rgba(255, 90, 78, 0.13);
+  --theme-highlight: #ffad9c;
+}
+
+:root[data-theme="dark"] body,
+:root[data-theme="dark"] .app-shell,
+:root[data-theme="dark"] .auth-loading {
+  color: var(--theme-text);
+  background: var(--theme-page);
+}
+
+:root[data-theme="dark"] .sidebar,
+:root[data-theme="dark"] .topbar,
+:root[data-theme="dark"] .workspace-switch,
+:root[data-theme="dark"] .stat-card,
+:root[data-theme="dark"] .workflow-section,
+:root[data-theme="dark"] .modal,
+:root[data-theme="dark"] .assistant-panel,
+:root[data-theme="dark"] .profile-menu,
+:root[data-theme="dark"] .workspace-menu,
+:root[data-theme="dark"] .workspace-picker-trigger,
+:root[data-theme="dark"] .settings-content,
+:root[data-theme="dark"] .action-card,
+:root[data-theme="dark"] .visual-palette-bar,
+:root[data-theme="dark"] .visual-inspector,
+:root[data-theme="dark"] .history-entry,
+:root[data-theme="dark"] .partner-row,
+:root[data-theme="dark"] .inbox-invitation,
+:root[data-theme="dark"] .template-strip,
+:root[data-theme="dark"] .schedule-fields,
+:root[data-theme="dark"] .actions-builder,
+:root[data-theme="dark"] .appearance-choice,
+:root[data-theme="dark"] .workflow-editor,
+:root[data-theme="dark"] .personal-card,
+:root[data-theme="dark"] .personal-subcard,
+:root[data-theme="dark"] .personal-form-grid,
+:root[data-theme="dark"] .agent-trace,
+:root[data-theme="dark"] .profile-menu-panel,
+:root[data-theme="dark"] .workspace-manage-row,
+:root[data-theme="dark"] .invitation-inbox,
+:root[data-theme="dark"] .blocked-invitations,
+:root[data-theme="dark"] .data-table-scroll,
+:root[data-theme="dark"] .evaluator-current-workflow,
+:root[data-theme="dark"] .evaluator-workflow-picker,
+:root[data-theme="dark"] .executioner-list,
+:root[data-theme="dark"] .autofix-card,
+:root[data-theme="dark"] .webhook-box,
+:root[data-theme="dark"] .node-test-result {
+  color: var(--theme-text);
+  background: var(--theme-surface);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .workflow-row,
+:root[data-theme="dark"] .workspace-manage-row,
+:root[data-theme="dark"] .assistant-message-body,
+:root[data-theme="dark"] .assistant-composer,
+:root[data-theme="dark"] .assistant-composer textarea,
+:root[data-theme="dark"] .list-toolbar,
+:root[data-theme="dark"] .table-head,
+:root[data-theme="dark"] .canvas-fullscreen-page,
+:root[data-theme="dark"] .settings-nav,
+:root[data-theme="dark"] .settings-data-export,
+:root[data-theme="dark"] .help-sections section,
+:root[data-theme="dark"] .partner-invite-form,
+:root[data-theme="dark"] .setting-toggle,
+:root[data-theme="dark"] .visual-builder-expanded .visual-palette-bar,
+:root[data-theme="dark"] .node-test-notice,
+:root[data-theme="dark"] .evaluator-action-card,
+:root[data-theme="dark"] .evaluator-workflow-row,
+:root[data-theme="dark"] .executioner-row {
+  color: var(--theme-text);
+  background: var(--theme-raised);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .auth-shell {
+  background:
+    radial-gradient(circle at 16% 14%, rgba(255, 90, 78, 0.16), transparent 32%),
+    radial-gradient(circle at 86% 88%, rgba(107, 124, 255, 0.16), transparent 34%),
+    var(--theme-page);
+}
+
+:root[data-theme="dark"] .auth-card {
+  color: var(--theme-text);
+  background: linear-gradient(145deg, #1e2945, #18233b);
+  border-color: var(--theme-border);
+  box-shadow: 0 22px 64px rgba(3, 7, 16, 0.42), inset 0 1px rgba(255, 255, 255, 0.04);
+}
+
+:root[data-theme="dark"] .brand,
+:root[data-theme="dark"] .auth-brand,
+:root[data-theme="dark"] h1,
+:root[data-theme="dark"] h2,
+:root[data-theme="dark"] h3,
+:root[data-theme="dark"] h4,
+:root[data-theme="dark"] .workspace-copy strong,
+:root[data-theme="dark"] .breadcrumbs strong,
+:root[data-theme="dark"] .section-heading h2,
+:root[data-theme="dark"] .actions-builder-heading h3,
+:root[data-theme="dark"] .settings-content h3,
+:root[data-theme="dark"] .help-sections h3,
+:root[data-theme="dark"] .template-card h3,
+:root[data-theme="dark"] .personal-card-head h2,
+:root[data-theme="dark"] .personal-subcard-top strong,
+:root[data-theme="dark"] .personal-list-row strong,
+:root[data-theme="dark"] .autofix-card-head strong,
+:root[data-theme="dark"] .rf-node-titles strong,
+:root[data-theme="dark"] .palette-item strong,
+:root[data-theme="dark"] .inspector-header strong,
+:root[data-theme="dark"] .assistant-rich-content strong,
+:root[data-theme="dark"] .assistant-rich-content h3 {
+  color: var(--theme-text);
+}
+
+:root[data-theme="dark"] .nav-label,
+:root[data-theme="dark"] .workspace-copy small,
+:root[data-theme="dark"] .breadcrumbs,
+:root[data-theme="dark"] .stat-top,
+:root[data-theme="dark"] .section-heading p,
+:root[data-theme="dark"] .workflow-text span,
+:root[data-theme="dark"] .updated-cell,
+:root[data-theme="dark"] .list-footer,
+:root[data-theme="dark"] .page-footer,
+:root[data-theme="dark"] .modal-description,
+:root[data-theme="dark"] .schedule-fields > p,
+:root[data-theme="dark"] .actions-builder-heading p,
+:root[data-theme="dark"] .no-actions-hint,
+:root[data-theme="dark"] .field-hint,
+:root[data-theme="dark"] .page-subtitle,
+:root[data-theme="dark"] .settings-copy,
+:root[data-theme="dark"] .settings-data-export p,
+:root[data-theme="dark"] .partner-row small,
+:root[data-theme="dark"] .help-sections p,
+:root[data-theme="dark"] .setting-toggle small,
+:root[data-theme="dark"] .settings-empty,
+:root[data-theme="dark"] .settings-footnote,
+:root[data-theme="dark"] .shared-view-label,
+:root[data-theme="dark"] .evaluator-empty,
+:root[data-theme="dark"] .assistant-message-label,
+:root[data-theme="dark"] .assistant-examples,
+:root[data-theme="dark"] .palette-item small,
+:root[data-theme="dark"] .rf-node-titles small,
+:root[data-theme="dark"] .visual-palette-hint,
+:root[data-theme="dark"] .visual-palette-subhint,
+:root[data-theme="dark"] .inspector-header small,
+:root[data-theme="dark"] .template-card p,
+:root[data-theme="dark"] .personal-card-head p,
+:root[data-theme="dark"] .personal-meta,
+:root[data-theme="dark"] .personal-note,
+:root[data-theme="dark"] .personal-list-row small,
+:root[data-theme="dark"] .autofix-card-head small,
+:root[data-theme="dark"] .auth-heading p,
+:root[data-theme="dark"] .auth-switch,
+:root[data-theme="dark"] .auth-footnote {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="dark"] .sidebar-user,
+:root[data-theme="dark"] .workflow-row,
+:root[data-theme="dark"] .template-card-actions,
+:root[data-theme="dark"] .personal-list-row,
+:root[data-theme="dark"] .personal-table-bar,
+:root[data-theme="dark"] .data-table-grid th,
+:root[data-theme="dark"] .data-table-grid td,
+:root[data-theme="dark"] .editor-actions,
+:root[data-theme="dark"] .modal-actions,
+:root[data-theme="dark"] .list-footer,
+:root[data-theme="dark"] .page-footer,
+:root[data-theme="dark"] .settings-nav,
+:root[data-theme="dark"] .settings-data-export,
+:root[data-theme="dark"] .partner-row,
+:root[data-theme="dark"] .inspector-header,
+:root[data-theme="dark"] .assistant-composer,
+:root[data-theme="dark"] .assistant-notice {
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .workflow-editor,
+:root[data-theme="dark"] .visual-palette-bar,
+:root[data-theme="dark"] .visual-inspector,
+:root[data-theme="dark"] .personal-subcard,
+:root[data-theme="dark"] .personal-form-grid,
+:root[data-theme="dark"] .autofix-card,
+:root[data-theme="dark"] .schedule-fields,
+:root[data-theme="dark"] .actions-builder,
+:root[data-theme="dark"] .reminder-fields,
+:root[data-theme="dark"] .agent-trace,
+:root[data-theme="dark"] .agent-trace li,
+:root[data-theme="dark"] .data-table-scroll {
+  background: var(--theme-raised);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .table-head,
+:root[data-theme="dark"] .data-table-grid th {
+  color: var(--theme-muted);
+  background: #202b46;
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] input,
+:root[data-theme="dark"] textarea,
+:root[data-theme="dark"] select,
+:root[data-theme="dark"] .search-box,
+:root[data-theme="dark"] .filter-control,
+:root[data-theme="dark"] .partner-row select,
+:root[data-theme="dark"] .assistant-composer textarea,
+:root[data-theme="dark"] .canvas-fullscreen-actions input,
+:root[data-theme="dark"] .personal-add-row-form input {
+  color: var(--theme-text);
+  background: var(--theme-field);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] input::placeholder,
+:root[data-theme="dark"] textarea::placeholder {
+  color: #8995ad;
+}
+
+:root[data-theme="dark"] option {
+  color: var(--theme-text);
+  background: var(--theme-field);
+}
+
+:root[data-theme="dark"] .form-label,
+:root[data-theme="dark"] .reminder-heading,
+:root[data-theme="dark"] .settings-content,
+:root[data-theme="dark"] .settings-nav button,
+:root[data-theme="dark"] .settings-content h3,
+:root[data-theme="dark"] .help-sections h3,
+:root[data-theme="dark"] .partner-list h4,
+:root[data-theme="dark"] .actions-builder-heading h3,
+:root[data-theme="dark"] .inspector-section-heading strong {
+  color: var(--theme-text);
+}
+
+:root[data-theme="dark"] .form-label input:focus,
+:root[data-theme="dark"] .form-label textarea:focus,
+:root[data-theme="dark"] .form-label select:focus,
+:root[data-theme="dark"] .search-box:focus-within,
+:root[data-theme="dark"] .assistant-composer textarea:focus {
+  border-color: #ff8c73;
+  box-shadow: 0 0 0 3px rgba(255, 90, 78, 0.2);
+}
+
+:root[data-theme="dark"] .primary-button,
+:root[data-theme="dark"] .template-pill.active-pill {
+  color: #201c28;
+  border-color: transparent;
+  background: linear-gradient(118deg, #ff5a4e 0%, #ff795c 58%, #ffad71 100%);
+  box-shadow: 0 7px 20px rgba(255, 90, 78, 0.2), inset 0 1px rgba(255, 255, 255, 0.28);
+}
+
+:root[data-theme="dark"] .primary-button:hover:not(:disabled) {
+  background: linear-gradient(118deg, #ff7465 0%, #ff8a67 58%, #ffbc7c 100%);
+  box-shadow: 0 10px 26px rgba(255, 90, 78, 0.3), inset 0 1px rgba(255, 255, 255, 0.34);
+}
+
+:root[data-theme="dark"] .theme-toggle,
+:root[data-theme="dark"] .secondary-button,
+:root[data-theme="dark"] .icon-button,
+:root[data-theme="dark"] .add-action-button,
+:root[data-theme="dark"] .appearance-choice,
+:root[data-theme="dark"] .profile-trigger {
+  color: var(--theme-text);
+  background: var(--theme-raised);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .theme-toggle:hover,
+:root[data-theme="dark"] .secondary-button:hover,
+:root[data-theme="dark"] .icon-button:hover,
+:root[data-theme="dark"] .add-action-button:hover,
+:root[data-theme="dark"] .appearance-choice:hover,
+:root[data-theme="dark"] .profile-trigger:hover {
+  color: var(--theme-text);
+  background: var(--theme-accent-soft);
+  border-color: rgba(255, 140, 115, 0.52);
+}
+
+:root[data-theme="dark"] .nav-item,
+:root[data-theme="dark"] .settings-nav button,
+:root[data-theme="dark"] .row-action,
+:root[data-theme="dark"] .profile-menu-item,
+:root[data-theme="dark"] .profile-menu-back,
+:root[data-theme="dark"] .workspace-menu-item,
+:root[data-theme="dark"] .workspace-create-link {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="dark"] .nav-item:hover,
+:root[data-theme="dark"] .settings-nav button:hover,
+:root[data-theme="dark"] .profile-menu-item:hover,
+:root[data-theme="dark"] .profile-menu-back:hover,
+:root[data-theme="dark"] .workspace-menu-item:hover,
+:root[data-theme="dark"] .workspace-menu-item.selected,
+:root[data-theme="dark"] .workspace-create-link:hover:not(:disabled) {
+  color: var(--theme-text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+:root[data-theme="dark"] .row-actions {
+  background: transparent;
+}
+
+:root[data-theme="dark"] .row-more-menu {
+  color: var(--theme-text);
+  background: var(--theme-surface);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .row-more-menu button {
+  color: var(--theme-text);
+}
+
+:root[data-theme="dark"] .row-more-menu button:hover {
+  background: var(--theme-accent-soft);
+}
+
+:root[data-theme="dark"] .nav-item.active,
+:root[data-theme="dark"] .settings-nav button.selected,
+:root[data-theme="dark"] .appearance-choice.selected,
+:root[data-theme="dark"] .personal-tab-btn.active,
+:root[data-theme="dark"] .builder-mode-switch button.selected {
+  color: #ffc1b4;
+  background: rgba(255, 90, 78, 0.15);
+  border-color: rgba(255, 122, 104, 0.42);
+}
+
+:root[data-theme="dark"] .eyebrow,
+:root[data-theme="dark"] .nav-count,
+:root[data-theme="dark"] .auth-switch button,
+:root[data-theme="dark"] .inspector-test-button,
+:root[data-theme="dark"] .inspector-section-heading small {
+  color: var(--theme-highlight);
+}
+
+:root[data-theme="dark"] .eyebrow-dot {
+  background: var(--theme-accent);
+}
+
+:root[data-theme="dark"] .section-count,
+:root[data-theme="dark"] .category-badge,
+:root[data-theme="dark"] .workflow-tag,
+:root[data-theme="dark"] .actions-builder-heading > span,
+:root[data-theme="dark"] .template-pill,
+:root[data-theme="dark"] .assistant-examples button,
+:root[data-theme="dark"] .node-test-notice {
+  color: #ffc1b4;
+  border-color: rgba(255, 122, 104, 0.26);
+  background: var(--theme-accent-soft);
+}
+
+:root[data-theme="dark"] .template-pill:hover,
+:root[data-theme="dark"] .assistant-examples button:hover,
+:root[data-theme="dark"] .personal-tab-btn:hover {
+  color: var(--theme-text);
+  border-color: rgba(255, 140, 115, 0.52);
+  background: rgba(255, 90, 78, 0.18);
+}
+
+:root[data-theme="dark"] .auth-switch button:hover,
+:root[data-theme="dark"] .row-action:hover {
+  color: #ff9e91;
+}
+
+:root[data-theme="dark"] .auth-brand {
+  text-shadow: 0 0 22px rgba(255, 90, 78, 0.2);
+}
+
+:root[data-theme="dark"] .theme-toggle,
+:root[data-theme="dark"] .primary-button,
+:root[data-theme="dark"] .secondary-button,
+:root[data-theme="dark"] .icon-button,
+:root[data-theme="dark"] .add-action-button,
+:root[data-theme="dark"] .form-label input,
+:root[data-theme="dark"] .form-label textarea,
+:root[data-theme="dark"] .form-label select,
+:root[data-theme="dark"] .search-box,
+:root[data-theme="dark"] .filter-control,
+:root[data-theme="dark"] .profile-trigger,
+:root[data-theme="dark"] .nav-item,
+:root[data-theme="dark"] .row-action {
+  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+:root[data-theme="dark"] .visual-canvas-wrap {
+  background: #17213a;
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .rf-node,
+:root[data-theme="dark"] .palette-item,
+:root[data-theme="dark"] .webhook-box,
+:root[data-theme="dark"] .assistant-message-assistant .assistant-message-body,
+:root[data-theme="dark"] .assistant-message-user .assistant-message-body {
+  color: var(--theme-text);
+  background: linear-gradient(145deg, #24314f, #1b2742);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .rf-node-titles strong,
+:root[data-theme="dark"] .palette-item strong,
+:root[data-theme="dark"] .assistant-rich-content,
+:root[data-theme="dark"] .assistant-rich-content strong,
+:root[data-theme="dark"] .webhook-box strong {
+  color: var(--theme-text);
+}
+
+:root[data-theme="dark"] .rf-node-titles small,
+:root[data-theme="dark"] .rf-node-preview,
+:root[data-theme="dark"] .palette-item small,
+:root[data-theme="dark"] .webhook-url-text {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="dark"] .rf-node-preview {
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .rf-node-selected {
+  border-color: #ff7868;
+  box-shadow: 0 0 0 3px rgba(255, 90, 78, 0.2), 0 8px 22px rgba(255, 90, 78, 0.12);
+}
+
+:root[data-theme="dark"] .rf-handle {
+  background: #ff8c73 !important;
+  border-color: #1b2540 !important;
+}
+
+:root[data-theme="dark"] .react-flow__controls button {
+  color: var(--theme-text);
+  background: var(--theme-raised);
+  border-color: var(--theme-border);
+  fill: var(--theme-text);
+}
+
+:root[data-theme="dark"] .react-flow__controls button:hover {
+  background: var(--theme-accent-soft);
+}
+
+:root[data-theme="dark"] .react-flow__attribution {
+  color: var(--theme-muted);
+  background: rgba(20, 27, 45, 0.84);
+}
+
+:root[data-theme="dark"] .assistant-notice,
+:root[data-theme="dark"] .assistant-message-assistant .assistant-message-avatar {
+  color: #ffc1b4;
+  background: rgba(255, 90, 78, 0.12);
+  border-color: rgba(255, 122, 104, 0.2);
+}
+
+:root[data-theme="dark"] .assistant-message-user .assistant-message-avatar {
+  color: #b6c5ff;
+  background: rgba(103, 128, 255, 0.17);
+  border-color: rgba(125, 146, 255, 0.24);
+}
+
+:root[data-theme="dark"] .assistant-rich-content code,
+:root[data-theme="dark"] .webhook-url-text,
+:root[data-theme="dark"] .ai-output-preview {
+  color: #f4f1ea;
+  background: #111a2e;
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .history-status-sent,
+:root[data-theme="dark"] .history-status-opened,
+:root[data-theme="dark"] .history-status-completed,
+:root[data-theme="dark"] .history-status-matched,
+:root[data-theme="dark"] .status-active,
+:root[data-theme="dark"] .node-test-result {
+  color: #a8e5c2;
+  background: #1c352d;
+  border-color: #315c49;
+}
+
+:root[data-theme="dark"] .history-status-failed,
+:root[data-theme="dark"] .alert,
+:root[data-theme="dark"] .auth-alert,
+:root[data-theme="dark"] .settings-error,
+:root[data-theme="dark"] .autofix-error-box {
+  color: #ffc1b4;
+  background: #3b2429;
+  border-color: #70404a;
+}
+
+:root[data-theme="dark"] .history-status-ready,
+:root[data-theme="dark"] .status-paused {
+  color: #ffd18b;
+  background: #3a3023;
+}
+
+:root[data-theme="dark"] .history-status-cancelled,
+:root[data-theme="dark"] .history-status-skipped,
+:root[data-theme="dark"] .history-status-not-matched {
+  color: var(--theme-muted);
+  background: var(--theme-raised);
+}
+
+:root[data-theme="dark"] .autofix-diagnosis-box,
+:root[data-theme="dark"] .agent-trace,
+:root[data-theme="dark"] .agent-trace li {
+  color: var(--theme-text);
+  background: var(--theme-raised);
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .autofix-diagnosis-box h4,
+:root[data-theme="dark"] .agent-trace summary,
+:root[data-theme="dark"] .agent-trace-head {
+  color: var(--theme-highlight);
+}
+
+:root[data-theme="dark"] .agent-trace code,
+:root[data-theme="dark"] .agent-trace p,
+:root[data-theme="dark"] .autofix-diagnosis-box p,
+:root[data-theme="dark"] .autofix-changes {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="dark"] .auth-footnote {
+  border-color: var(--theme-border);
+}
+
+:root[data-theme="dark"] .modal-backdrop,
+:root[data-theme="dark"] .node-test-backdrop {
+  background: rgba(5, 9, 19, 0.78);
+}
+
+:root[data-theme="dark"] :is(button, a, input, textarea, select):focus-visible {
+  outline: 2px solid #ff9b87;
+  outline-offset: 3px;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  color: #141b2d;
+  background: #f4f1ea;
+  --theme-page: #f4f1ea;
+  --theme-surface: #ffffff;
+  --theme-raised: #fbfaf7;
+  --theme-field: #ffffff;
+  --theme-text: #141b2d;
+  --theme-muted: #667185;
+  --theme-border: rgba(20, 27, 45, 0.12);
+  --theme-accent: #ff5a4e;
+  --theme-accent-soft: rgba(255, 90, 78, 0.09);
+  --theme-highlight: #d9473e;
+}
+
+:root[data-theme="light"] body,
+:root[data-theme="light"] .app-shell,
+:root[data-theme="light"] .auth-loading {
+  color: var(--theme-text);
+  background: var(--theme-page);
+}
+
+:root[data-theme="light"] .sidebar,
+:root[data-theme="light"] .topbar {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(20, 27, 45, 0.1);
+  box-shadow: 0 8px 28px rgba(27, 39, 64, 0.04);
+}
+
+:root[data-theme="light"] .workspace-switch,
+:root[data-theme="light"] .stat-card,
+:root[data-theme="light"] .workflow-section,
+:root[data-theme="light"] .modal,
+:root[data-theme="light"] .assistant-panel,
+:root[data-theme="light"] .profile-menu,
+:root[data-theme="light"] .workspace-menu,
+:root[data-theme="light"] .workspace-picker-trigger,
+:root[data-theme="light"] .settings-content,
+:root[data-theme="light"] .action-card,
+:root[data-theme="light"] .visual-palette-bar,
+:root[data-theme="light"] .visual-inspector,
+:root[data-theme="light"] .history-entry,
+:root[data-theme="light"] .partner-row,
+:root[data-theme="light"] .inbox-invitation,
+:root[data-theme="light"] .template-strip,
+:root[data-theme="light"] .schedule-fields,
+:root[data-theme="light"] .actions-builder,
+:root[data-theme="light"] .appearance-choice,
+:root[data-theme="light"] .workflow-editor,
+:root[data-theme="light"] .personal-card,
+:root[data-theme="light"] .personal-subcard,
+:root[data-theme="light"] .personal-form-grid,
+:root[data-theme="light"] .agent-trace,
+:root[data-theme="light"] .profile-menu-panel,
+:root[data-theme="light"] .workspace-manage-row,
+:root[data-theme="light"] .invitation-inbox,
+:root[data-theme="light"] .blocked-invitations,
+:root[data-theme="light"] .data-table-scroll,
+:root[data-theme="light"] .evaluator-current-workflow,
+:root[data-theme="light"] .evaluator-workflow-picker,
+:root[data-theme="light"] .executioner-list,
+:root[data-theme="light"] .autofix-card,
+:root[data-theme="light"] .webhook-box,
+:root[data-theme="light"] .node-test-result {
+  color: var(--theme-text);
+  background: var(--theme-surface);
+  border-color: rgba(20, 27, 45, 0.1);
+  box-shadow: 0 8px 26px rgba(27, 39, 64, 0.045);
+}
+
+:root[data-theme="light"] .workflow-row,
+:root[data-theme="light"] .workspace-manage-row,
+:root[data-theme="light"] .assistant-message-body,
+:root[data-theme="light"] .assistant-composer,
+:root[data-theme="light"] .assistant-composer textarea,
+:root[data-theme="light"] .list-toolbar,
+:root[data-theme="light"] .table-head,
+:root[data-theme="light"] .canvas-fullscreen-page,
+:root[data-theme="light"] .settings-nav,
+:root[data-theme="light"] .settings-data-export,
+:root[data-theme="light"] .help-sections section,
+:root[data-theme="light"] .partner-invite-form,
+:root[data-theme="light"] .setting-toggle,
+:root[data-theme="light"] .visual-builder-expanded .visual-palette-bar,
+:root[data-theme="light"] .node-test-notice,
+:root[data-theme="light"] .evaluator-action-card,
+:root[data-theme="light"] .evaluator-workflow-row,
+:root[data-theme="light"] .executioner-row {
+  color: var(--theme-text);
+  background: var(--theme-raised);
+  border-color: rgba(20, 27, 45, 0.1);
+}
+
+:root[data-theme="light"] .auth-shell {
+  background:
+    radial-gradient(circle at 16% 14%, rgba(255, 90, 78, 0.12), transparent 32%),
+    radial-gradient(circle at 86% 88%, rgba(107, 124, 255, 0.1), transparent 34%),
+    var(--theme-page);
+}
+
+:root[data-theme="light"] .auth-card {
+  color: var(--theme-text);
+  background: linear-gradient(145deg, #fff, #fbfaf7);
+  border-color: rgba(20, 27, 45, 0.1);
+  box-shadow: 0 20px 56px rgba(27, 39, 64, 0.11);
+}
+
+:root[data-theme="light"] .brand,
+:root[data-theme="light"] .auth-brand,
+:root[data-theme="light"] h1,
+:root[data-theme="light"] h2,
+:root[data-theme="light"] h3,
+:root[data-theme="light"] h4,
+:root[data-theme="light"] .workspace-copy strong,
+:root[data-theme="light"] .breadcrumbs strong,
+:root[data-theme="light"] .section-heading h2,
+:root[data-theme="light"] .actions-builder-heading h3,
+:root[data-theme="light"] .settings-content h3,
+:root[data-theme="light"] .help-sections h3,
+:root[data-theme="light"] .template-card h3,
+:root[data-theme="light"] .personal-card-head h2,
+:root[data-theme="light"] .personal-subcard-top strong,
+:root[data-theme="light"] .personal-list-row strong,
+:root[data-theme="light"] .autofix-card-head strong,
+:root[data-theme="light"] .rf-node-titles strong,
+:root[data-theme="light"] .palette-item strong,
+:root[data-theme="light"] .inspector-header strong,
+:root[data-theme="light"] .assistant-rich-content strong,
+:root[data-theme="light"] .assistant-rich-content h3 {
+  color: var(--theme-text);
+}
+
+:root[data-theme="light"] .nav-label,
+:root[data-theme="light"] .workspace-copy small,
+:root[data-theme="light"] .breadcrumbs,
+:root[data-theme="light"] .stat-top,
+:root[data-theme="light"] .section-heading p,
+:root[data-theme="light"] .workflow-text span,
+:root[data-theme="light"] .updated-cell,
+:root[data-theme="light"] .list-footer,
+:root[data-theme="light"] .page-footer,
+:root[data-theme="light"] .modal-description,
+:root[data-theme="light"] .schedule-fields > p,
+:root[data-theme="light"] .actions-builder-heading p,
+:root[data-theme="light"] .no-actions-hint,
+:root[data-theme="light"] .field-hint,
+:root[data-theme="light"] .page-subtitle,
+:root[data-theme="light"] .settings-copy,
+:root[data-theme="light"] .settings-data-export p,
+:root[data-theme="light"] .partner-row small,
+:root[data-theme="light"] .help-sections p,
+:root[data-theme="light"] .setting-toggle small,
+:root[data-theme="light"] .settings-empty,
+:root[data-theme="light"] .settings-footnote,
+:root[data-theme="light"] .shared-view-label,
+:root[data-theme="light"] .evaluator-empty,
+:root[data-theme="light"] .assistant-message-label,
+:root[data-theme="light"] .assistant-examples,
+:root[data-theme="light"] .palette-item small,
+:root[data-theme="light"] .rf-node-titles small,
+:root[data-theme="light"] .visual-palette-hint,
+:root[data-theme="light"] .visual-palette-subhint,
+:root[data-theme="light"] .inspector-header small,
+:root[data-theme="light"] .template-card p,
+:root[data-theme="light"] .personal-card-head p,
+:root[data-theme="light"] .personal-meta,
+:root[data-theme="light"] .personal-note,
+:root[data-theme="light"] .personal-list-row small,
+:root[data-theme="light"] .autofix-card-head small,
+:root[data-theme="light"] .auth-heading p,
+:root[data-theme="light"] .auth-switch,
+:root[data-theme="light"] .auth-footnote {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="light"] input,
+:root[data-theme="light"] textarea,
+:root[data-theme="light"] select,
+:root[data-theme="light"] .search-box,
+:root[data-theme="light"] .filter-control,
+:root[data-theme="light"] .partner-row select,
+:root[data-theme="light"] .assistant-composer textarea,
+:root[data-theme="light"] .canvas-fullscreen-actions input,
+:root[data-theme="light"] .personal-add-row-form input {
+  color: var(--theme-text);
+  background: var(--theme-field);
+  border-color: rgba(20, 27, 45, 0.14);
+}
+
+:root[data-theme="light"] input::placeholder,
+:root[data-theme="light"] textarea::placeholder {
+  color: #858e9d;
+}
+
+:root[data-theme="light"] option {
+  color: var(--theme-text);
+  background: var(--theme-surface);
+}
+
+:root[data-theme="light"] .primary-button,
+:root[data-theme="light"] .template-pill.active-pill {
+  color: #201c28;
+  border-color: transparent;
+  background: linear-gradient(118deg, #ff5a4e 0%, #ff795c 58%, #ffad71 100%);
+  box-shadow: 0 7px 19px rgba(217, 71, 62, 0.18), inset 0 1px rgba(255, 255, 255, 0.45);
+}
+
+:root[data-theme="light"] .primary-button:hover:not(:disabled) {
+  background: linear-gradient(118deg, #f94742 0%, #ff6d52 58%, #ff9e66 100%);
+  box-shadow: 0 10px 24px rgba(217, 71, 62, 0.25), inset 0 1px rgba(255, 255, 255, 0.5);
+}
+
+:root[data-theme="light"] .theme-toggle,
+:root[data-theme="light"] .secondary-button,
+:root[data-theme="light"] .icon-button,
+:root[data-theme="light"] .add-action-button,
+:root[data-theme="light"] .appearance-choice,
+:root[data-theme="light"] .profile-trigger {
+  color: #39445a;
+  background: #fff;
+  border-color: rgba(20, 27, 45, 0.13);
+}
+
+:root[data-theme="light"] .theme-toggle:hover,
+:root[data-theme="light"] .secondary-button:hover,
+:root[data-theme="light"] .icon-button:hover,
+:root[data-theme="light"] .add-action-button:hover,
+:root[data-theme="light"] .appearance-choice:hover,
+:root[data-theme="light"] .profile-trigger:hover {
+  color: #a93632;
+  background: rgba(255, 90, 78, 0.07);
+  border-color: rgba(217, 71, 62, 0.34);
+}
+
+:root[data-theme="light"] .nav-item,
+:root[data-theme="light"] .settings-nav button,
+:root[data-theme="light"] .row-action,
+:root[data-theme="light"] .profile-menu-item,
+:root[data-theme="light"] .profile-menu-back,
+:root[data-theme="light"] .workspace-menu-item,
+:root[data-theme="light"] .workspace-create-link {
+  color: #5d687c;
+}
+
+:root[data-theme="light"] .nav-item:hover,
+:root[data-theme="light"] .settings-nav button:hover,
+:root[data-theme="light"] .profile-menu-item:hover,
+:root[data-theme="light"] .profile-menu-back:hover,
+:root[data-theme="light"] .workspace-menu-item:hover,
+:root[data-theme="light"] .workspace-menu-item.selected,
+:root[data-theme="light"] .workspace-create-link:hover:not(:disabled) {
+  color: #293349;
+  background: rgba(20, 27, 45, 0.045);
+}
+
+:root[data-theme="light"] .row-actions {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+:root[data-theme="light"] .row-more-menu {
+  color: var(--theme-text);
+  background: var(--theme-surface);
+  border-color: rgba(20, 27, 45, 0.12);
+}
+
+:root[data-theme="light"] .row-more-menu button {
+  color: var(--theme-text);
+}
+
+:root[data-theme="light"] .row-more-menu button:hover {
+  background: rgba(255, 90, 78, 0.08);
+}
+
+:root[data-theme="light"] .nav-item.active,
+:root[data-theme="light"] .settings-nav button.selected,
+:root[data-theme="light"] .appearance-choice.selected,
+:root[data-theme="light"] .personal-tab-btn.active,
+:root[data-theme="light"] .builder-mode-switch button.selected {
+  color: #b43d36;
+  background: rgba(255, 90, 78, 0.09);
+  border-color: rgba(217, 71, 62, 0.24);
+}
+
+:root[data-theme="light"] .eyebrow,
+:root[data-theme="light"] .nav-count,
+:root[data-theme="light"] .auth-switch button,
+:root[data-theme="light"] .inspector-test-button,
+:root[data-theme="light"] .inspector-section-heading small {
+  color: #d9473e;
+}
+
+:root[data-theme="light"] .eyebrow-dot {
+  background: #ff5a4e;
+}
+
+:root[data-theme="light"] .section-count,
+:root[data-theme="light"] .category-badge,
+:root[data-theme="light"] .workflow-tag,
+:root[data-theme="light"] .actions-builder-heading > span,
+:root[data-theme="light"] .template-pill,
+:root[data-theme="light"] .assistant-examples button,
+:root[data-theme="light"] .node-test-notice {
+  color: #a93632;
+  border-color: rgba(217, 71, 62, 0.2);
+  background: rgba(255, 90, 78, 0.08);
+}
+
+:root[data-theme="light"] .template-pill:hover,
+:root[data-theme="light"] .assistant-examples button:hover,
+:root[data-theme="light"] .personal-tab-btn:hover {
+  color: #a93632;
+  border-color: rgba(217, 71, 62, 0.34);
+  background: rgba(255, 90, 78, 0.1);
+}
+
+:root[data-theme="light"] .auth-switch button:hover,
+:root[data-theme="light"] .row-action:hover {
+  color: #b43d36;
+}
+
+:root[data-theme="light"] .visual-canvas-wrap {
+  background: #f1f2f5;
+  border-color: rgba(20, 27, 45, 0.12);
+}
+
+:root[data-theme="light"] .rf-node,
+:root[data-theme="light"] .palette-item,
+:root[data-theme="light"] .webhook-box,
+:root[data-theme="light"] .assistant-message-assistant .assistant-message-body,
+:root[data-theme="light"] .assistant-message-user .assistant-message-body {
+  color: var(--theme-text);
+  background: linear-gradient(145deg, #fff, #fbfaf7);
+  border-color: rgba(20, 27, 45, 0.1);
+}
+
+:root[data-theme="light"] .rf-node-titles strong,
+:root[data-theme="light"] .palette-item strong,
+:root[data-theme="light"] .assistant-rich-content,
+:root[data-theme="light"] .assistant-rich-content strong,
+:root[data-theme="light"] .webhook-box strong {
+  color: var(--theme-text);
+}
+
+:root[data-theme="light"] .rf-node-titles small,
+:root[data-theme="light"] .rf-node-preview,
+:root[data-theme="light"] .palette-item small,
+:root[data-theme="light"] .webhook-url-text {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="light"] .rf-node-preview {
+  border-color: rgba(20, 27, 45, 0.1);
+}
+
+:root[data-theme="light"] .rf-node-selected {
+  border-color: #e85248;
+  box-shadow: 0 0 0 3px rgba(255, 90, 78, 0.15), 0 8px 22px rgba(217, 71, 62, 0.09);
+}
+
+:root[data-theme="light"] .react-flow__controls button {
+  color: #293349;
+  background: #fff;
+  border-color: rgba(20, 27, 45, 0.12);
+  fill: #293349;
+}
+
+:root[data-theme="light"] .react-flow__controls button:hover {
+  background: rgba(255, 90, 78, 0.08);
+}
+
+:root[data-theme="light"] .assistant-notice {
+  color: #a93632;
+  background: rgba(255, 90, 78, 0.07);
+  border-color: rgba(217, 71, 62, 0.16);
+}
+
+:root[data-theme="light"] .assistant-rich-content code,
+:root[data-theme="light"] .webhook-url-text,
+:root[data-theme="light"] .ai-output-preview {
+  color: #293349;
+  background: #f4f1ea;
+  border-color: rgba(20, 27, 45, 0.1);
+}
+
+:root[data-theme="light"] .history-status-sent,
+:root[data-theme="light"] .history-status-opened,
+:root[data-theme="light"] .history-status-completed,
+:root[data-theme="light"] .history-status-matched,
+:root[data-theme="light"] .status-active,
+:root[data-theme="light"] .node-test-result {
+  color: #26724f;
+  background: #e8f6ee;
+  border-color: #c7e7d3;
+}
+
+:root[data-theme="light"] .history-status-failed,
+:root[data-theme="light"] .alert,
+:root[data-theme="light"] .auth-alert,
+:root[data-theme="light"] .settings-error,
+:root[data-theme="light"] .autofix-error-box {
+  color: #a93632;
+  background: #fff0ed;
+  border-color: #f1c4bc;
+}
+
+:root[data-theme="light"] .history-status-ready,
+:root[data-theme="light"] .status-paused {
+  color: #946522;
+  background: #fff3dc;
+}
+
+:root[data-theme="light"] .history-status-cancelled,
+:root[data-theme="light"] .history-status-skipped,
+:root[data-theme="light"] .history-status-not-matched {
+  color: #667185;
+  background: #f0eee8;
+}
+
+:root[data-theme="light"] .autofix-diagnosis-box,
+:root[data-theme="light"] .agent-trace,
+:root[data-theme="light"] .agent-trace li {
+  color: var(--theme-text);
+  background: var(--theme-raised);
+  border-color: rgba(20, 27, 45, 0.1);
+}
+
+:root[data-theme="light"] .autofix-diagnosis-box h4,
+:root[data-theme="light"] .agent-trace summary,
+:root[data-theme="light"] .agent-trace-head {
+  color: #293349;
+}
+
+:root[data-theme="light"] .agent-trace code,
+:root[data-theme="light"] .agent-trace p,
+:root[data-theme="light"] .autofix-diagnosis-box p,
+:root[data-theme="light"] .autofix-changes {
+  color: var(--theme-muted);
+}
+
+:root[data-theme="light"] .auth-footnote {
+  border-color: rgba(20, 27, 45, 0.1);
+}
+
+:root[data-theme="light"] .modal-backdrop,
+:root[data-theme="light"] .node-test-backdrop {
+  background: rgba(20, 27, 45, 0.52);
+}
+
+:root[data-theme="light"] :is(button, a, input, textarea, select):focus-visible {
+  outline: 2px solid #df5148;
+  outline-offset: 3px;
+}
