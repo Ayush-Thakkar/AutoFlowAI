@@ -49,7 +49,7 @@ const NODE_META = {
   sheet: { label: "Spreadsheet", subtitle: "Create an Excel or CSV file", icon: Table2 },
   value: { label: "Store Value", subtitle: "Save and reuse one value", icon: Database },
   email: { label: "Send Email", subtitle: "Deliver via SMTP", icon: Mail },
-  call: { label: "Phone Call", subtitle: "Windows Call Companion", icon: Phone },
+  call: { label: "Phone Call", subtitle: "LiveKit Voice Agent", icon: Phone },
   sms: { label: "Send SMS", subtitle: "Deliver through MSG91", icon: MessageSquare },
 };
 
@@ -900,8 +900,36 @@ function CanvasInner({
                     placeholder="+14155552671"
                   />
                 </label>
+                <label className="form-label">
+                  Agent instructions
+                  <textarea
+                    rows={4}
+                    maxLength={4000}
+                    value={selectedNode.data.callInstructions || ""}
+                    onChange={(event) => updateSelectedAction({ callInstructions: event.target.value })}
+                    placeholder="Describe what the LiveKit voice agent should say, ask, or accomplish (supports {{ai_output}}, {{trigger.payload}}, {{var.KEY}})."
+                  />
+                </label>
+                <label className="form-label">
+                  Opening greeting <small>OPTIONAL</small>
+                  <input
+                    maxLength={500}
+                    value={selectedNode.data.callGreeting || ""}
+                    onChange={(event) => updateSelectedAction({ callGreeting: event.target.value })}
+                    placeholder="Hi! Calling from AutoFlowAI regarding..."
+                  />
+                </label>
+                <label className="form-label">
+                  Voice ID <small>OPTIONAL</small>
+                  <input
+                    maxLength={100}
+                    value={selectedNode.data.callVoice || ""}
+                    onChange={(event) => updateSelectedAction({ callVoice: event.target.value })}
+                    placeholder="Leave blank to use default LiveKit TTS voice"
+                  />
+                </label>
                 <small className="field-hint">
-                  Use international format (+country code). Opens via your Windows Call Companion.
+                  Use international format (+country code). Dispatched to your LiveKit voice agent.
                 </small>
               </>
             )}

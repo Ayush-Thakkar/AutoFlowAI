@@ -205,15 +205,15 @@ const HERO_SCENARIOS = [
         id: "call",
         kind: "call",
         title: "Phone Call",
-        subtitle: "Windows Call Companion",
-        preview: "tel:+14155552671",
+        subtitle: "LiveKit Voice Agent",
+        preview: "sip:+14155552671",
         icon: Phone,
         colorClass: "rf-icon-call",
-        inputTitle: "Desktop Call Handoff",
-        inputCode: 'recipientPhone: "+14155552671"\nHanded off to CallCompanion daemon',
-        outputTitle: "Call Companion Status",
-        outputCode: 'Status: Ready -> Opened on Windows Phone Link',
-        duration: "12ms",
+        inputTitle: "Voice Agent Dispatch",
+        inputCode: 'recipientPhone: "+14155552671"\ninstructions: "Confirm appointment time"',
+        outputTitle: "LiveKit Call Status",
+        outputCode: 'Status: Dispatched -> LiveKit room active',
+        duration: "120ms",
       },
     ],
   },
@@ -433,7 +433,7 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWo
                 <span><CheckCircle2 size={14} /> React Flow Visual Canvas</span>
                 <span><CheckCircle2 size={14} /> Manual · Cron · Webhook Triggers</span>
                 <span><CheckCircle2 size={14} /> OpenAI-Compatible AI Nodes</span>
-                <span><CheckCircle2 size={14} /> Windows Call Companion</span>
+                <span><CheckCircle2 size={14} /> LiveKit Voice Agent</span>
                 <span><CheckCircle2 size={14} /> Team Workspaces</span>
               </div>
             </div>
@@ -612,12 +612,12 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWo
                 <h3>Delay / Wait + Email &amp; Calls</h3>
                 <p>
                   Pause 1–300 seconds between async API calls or escalations. Send templated SMTP
-                  emails or hand off international phone calls to the Windows Call Companion daemon.
+                  emails or dispatch an AI voice calling agent via LiveKit.
                 </p>
                 <div className="lp-chip-row">
                   <span className="lp-chip">1–300s Wait</span>
                   <span className="lp-chip">SMTP Email</span>
-                  <span className="lp-chip">tel: CallCompanion</span>
+                  <span className="lp-chip">LiveKit Voice</span>
                 </div>
               </article>
             </div>
@@ -807,10 +807,10 @@ export default function LandingPage({ theme, onToggleTheme, onOpenAuth, onOpenWo
 
               <article className="lp-arch-card">
                 <span className="lp-bento-icon rf-icon-call"><Phone size={18} /></span>
-                <h3>Cloud Engine + Local Call Companion</h3>
+                <h3>Cloud Engine + LiveKit Voice</h3>
                 <p>
-                  Express + MongoDB executes triggers, AI, HTTP, and emails in the backend while the
-                  optional Windows Call Companion hands due calls directly to your desktop phone app.
+                  Express + MongoDB executes triggers, AI, HTTP, and emails in the backend while
+                  LiveKit dispatches your real-time voice agent for outbound phone calls.
                 </p>
               </article>
             </div>

@@ -1442,7 +1442,7 @@ function App() {
       const mocks = JSON.parse(simulationMocks || "{}");
       if (!mocks || typeof mocks !== "object" || Array.isArray(mocks)) throw new Error("Mocks must be a JSON object keyed by step number starting at zero.");
       setSimulationBusy(true);
-      const { data } = await api.post("/workflows/simulate", { actions: form.actions, payload, mocks, workflowName: form.name, triggerMode: form.triggerMode });
+      const { data } = await api.post("/workflows/simulate", { actions: form.actions, payload, mocks, workflowName: form.name, triggerMode: form.triggerMode, workspaceId: activeWorkspace?.isOwner ? activeWorkspace.id : undefined });
       setSimulationResult(data);
     } catch (error) { setSimulationError(error.response?.data?.message || error.message); }
     finally { setSimulationBusy(false); }
@@ -2161,7 +2161,7 @@ function App() {
             <span className="crumb-slash">/</span>
             <strong>
               {activePage === "create"
-                ? `${templateMode ? (form.name || "New Template") : editing ? editing.name : "New Workflow"} · ${builderTab === "evaluator" ? "Evaluator" : builderTab === "executioner" ? "Executioner" : "Editor"}`
+                ? `${templateMode ? (form.name || "New Template") : editing ? editing.name : "New Workflow"} · ${builderTab === "evaluator" ? "Evaluator" : builderTab === "executioner" ? "Executioner" : builderTab === "simulate" ? "Simulate" : "Editor"}`
                 : activePage === "canvas"
                   ? "Editor"
                   : activePage === "templates"
@@ -2471,7 +2471,10 @@ function App() {
                             <small className="field-hint action-config-hint">Create and approve the message template in MSG91 first. Match its variables exactly (VAR1, VAR2…). MSG91 credentials stay on the backend.</small>
                           </> : action.type === "call" ? <>
                             <label className="form-label">Phone number<input type="tel" required maxLength={16} value={action.recipientPhone} onChange={(event) => updateAction(action.clientKey, { recipientPhone: event.target.value })} placeholder="+14155552671" /></label>
-                            <small className="field-hint action-config-hint">When this workflow is due, the Windows companion opens the number in the phone app. The call uses your carrier plan.</small>
+                            <label className="form-label">Agent instructions<textarea rows={4} maxLength={4000} value={action.callInstructions || ""} onChange={(event) => updateAction(action.clientKey, { callInstructions: event.target.value })} placeholder="Describe what the LiveKit voice agent should say, ask, or accomplish (supports {{ai_output}}, {{trigger.payload}}, {{var.KEY}})." /></label>
+                            <label className="form-label">Opening greeting <small>OPTIONAL</small><input maxLength={500} value={action.callGreeting || ""} onChange={(event) => updateAction(action.clientKey, { callGreeting: event.target.value })} placeholder="Hi! Calling from AutoFlowAI regarding..." /></label>
+                            <label className="form-label">Voice ID <small>OPTIONAL</small><input maxLength={100} value={action.callVoice || ""} onChange={(event) => updateAction(action.clientKey, { callVoice: event.target.value })} placeholder="Leave blank to use default LiveKit TTS voice" /></label>
+                            <small className="field-hint action-config-hint">When this workflow runs, AutoFlowAI dispatches your LiveKit voice agent to call this number.</small>
                             <small className="field-hint">Use international format, including the country code, such as +1 or +91.</small>
                           </> : action.type === "ai" ? <>
                             <label className="form-label">Task mode<select value={action.aiMode || "summarize"} onChange={(event) => updateAction(action.clientKey, { aiMode: event.target.value })}><option value="summarize">Summarize text / document</option><option value="action_items">Extract action items</option><option value="classify">Classify / evaluate input</option><option value="custom">Custom AI prompt</option></select></label>
