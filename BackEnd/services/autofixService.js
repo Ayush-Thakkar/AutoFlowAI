@@ -164,7 +164,7 @@ async function diagnoseWorkflowFailure(userId, workflowId) {
     "{",
     '  "diagnosis": "Clear 1-3 sentence explanation of why the workflow failed.",',
     '  "canAutoFix": true | false,',
-    '  "requiredActionHint": "Optional note if user must configure SMTP/.env, external API credentials, or Call Companion.",',
+    '  "requiredActionHint": "Optional note if user must configure SMTP/.env, external API credentials, or LiveKit.",',
     '  "summaryOfChanges": ["Short description of change 1"],',
     '  "proposedPatch": {',
     '    "status": "Active" | "Paused" (optional),',

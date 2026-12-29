@@ -364,12 +364,6 @@ async function chatWithWorkflowAssistant({ userId, message, history, workspaceId
           { ...validated, webhookToken, ...(reminderChanged ? { emailSentAt: null, lastScheduledFor: null } : {}) },
           { new: true, runValidators: true }
         );
-        if (reminderChanged) {
-          await ExecutionHistory.updateMany(
-            { workflow: saved._id, owner: saved.owner, actionType: "call", status: "Ready" },
-            { $set: { status: "Cancelled", error: "The workflow schedule or action changed before the companion opened this call." } }
-          );
-        }
         updatedWorkflow = { ...saved.toObject(), accessRole: String(saved.owner) === String(userId) ? "owner" : "admin" };
         refreshRequired = true;
         return JSON.stringify({ id: String(saved._id), name: saved.name, status: saved.status, message: "Workflow updated." });

@@ -151,3 +151,9 @@ OPENAI_AGENTS_DISABLE_TRACING=1
 The `openrouter/free` router selects an available free model that supports the request's required features, including tools where available; free models can be rate-limited or change availability. You can instead set `AGENT_MODEL` to an OpenRouter model ID that supports tool calling. Restart the backend after changing `.env`. The OpenAI provider remains available by setting `AGENT_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_AGENT_MODEL`.
 
 For KodeKey or another OpenAI-compatible service, use `AGENT_PROVIDER=openai-compatible`, put its API key in `AGENT_API_KEY`, its OpenAI-compatible `/v1` URL in `AGENT_BASE_URL`, and its exact model ID in `AGENT_MODEL`. KodeKey's documented base URL is `https://api.ai.kodekloud.com/v1`. The older value `AGENT_PROVIDER=kodekloud` is also accepted as an alias. The model must support tool calling for the Workflow Assistant. Restart the backend after editing `.env`.
+
+## Local regression tests
+
+From BackEnd, run `npm test`. From the project root, run `npm --prefix BackEnd test`.
+
+The Node test runner covers simulation, condition evaluation, variable rendering, typed values, table and spreadsheet validation, and recipient previews. Database reads in the data tests use test doubles. These tests do not send messages or contact AI providers. Live integrations and browser behavior require separate checks.

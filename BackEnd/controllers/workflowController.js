@@ -136,6 +136,9 @@ function getActionConfig(rawAction) {
       reason: String(issue?.reason || "Invalid email address").slice(0, 80),
     })) : [],
     recipientPhone: String(action.recipientPhone || "").trim(),
+    callInstructions: String(action.callInstructions || "").trim().slice(0, 4000),
+    callGreeting: String(action.callGreeting || "").trim().slice(0, 500),
+    callVoice: String(action.callVoice || "").trim().slice(0, 100),
     smsTemplateId: String(action.smsTemplateId || "").trim().slice(0, 100),
     smsVariablesJson: String(action.smsVariablesJson || "{}").trim().slice(0, 5000),
     subject: String(action.subject || "").trim(),
@@ -497,12 +500,6 @@ async function updateWorkflow(req, res, next) {
       { ...input, webhookToken, ...(reminderChanged ? { emailSentAt: null, lastScheduledFor: null } : {}) },
       { new: true, runValidators: true }
     );
-    if (reminderChanged) {
-      await ExecutionHistory.updateMany(
-        { workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" },
-        { $set: { status: "Cancelled", error: "The workflow schedule or action changed before the companion opened this call." } }
-      );
-    }
     workflow._doc.accessRole = String(workflow.owner) === String(req.user._id) ? "owner" : "admin";
     res.json(workflow);
   } catch (error) {
@@ -519,7 +516,6 @@ async function deleteWorkflow(req, res, next) {
     const adminScope = sharedOwners.filter(({ role }) => role === "admin").flatMap(({ owner, workspaceIds }) => workspaceIds.map((workspaceId) => ({ owner: owner._id, workspace: workspaceId })));
     const workflow = await Workflow.findOneAndDelete({ _id: req.params.id, $or: [{ owner: req.user._id }, ...adminScope] });
     if (!workflow) return res.status(404).json({ message: "Workflow not found." });
-    await ExecutionHistory.updateMany({ workflow: workflow._id, owner: workflow.owner, actionType: "call", status: "Ready" }, { $set: { status: "Cancelled", error: "The workflow was deleted before the companion opened this call." } });
     res.json({ message: "Workflow deleted successfully." });
   } catch (error) {
     next(error);
@@ -791,51 +787,6 @@ async function getWorkflowHistory(req, res, next) {
   } catch (error) { next(error); }
 }
 
-async function getReadyCalls(req, res, next) {
-  try {
-    const legacyDue = await Workflow.find({ owner: req.user._id, status: "Active", triggerAt: { $lte: new Date() }, "actions.type": "call", "actions.executionStatus": "Ready" });
-    for (const workflow of legacyDue) {
-      for (const action of workflow.actions.filter((item) => item.type === "call" && item.executionStatus === "Ready")) {
-        const exists = await ExecutionHistory.exists({ workflow: workflow._id, actionId: action._id, scheduledFor: workflow.triggerAt });
-        if (!exists) await ExecutionHistory.create({ workflow: workflow._id, owner: workflow.owner, workspace: workflow.workspace, actionId: action._id, actionType: "call", recipient: action.recipientPhone, status: "Ready", scheduledFor: workflow.triggerAt });
-      }
-    }
-    const entries = await ExecutionHistory.find({ owner: req.user._id, actionType: "call", status: "Ready" })
-      .populate("workflow", "name status")
-      .sort({ attemptedAt: 1 }).limit(100).lean();
-    res.json(entries.filter((entry) => entry.workflow && (entry.triggerType === "manual" || entry.workflow.status === "Active")).map((entry) => ({
-      id: String(entry._id), workflowId: String(entry.workflow._id), workflowName: entry.workflow.name,
-      actionId: String(entry.actionId), recipientPhone: entry.recipient, scheduledFor: entry.scheduledFor,
-    })));
-  } catch (error) { next(error); }
-}
-
-async function markCallOpened(req, res, next) {
-  try {
-    if (!isValidId(req.params.runId)) return res.status(400).json({ message: "Invalid call run ID." });
-    const entry = await ExecutionHistory.findOneAndUpdate(
-      { _id: req.params.runId, owner: req.user._id, actionType: "call", status: "Ready" },
-      { $set: { status: "Opened" } }, { new: true }
-    );
-    if (!entry) return res.status(404).json({ message: "Ready call was not found." });
-    const workflowQuery = ["manual", "chat", "webhook"].includes(entry.triggerType)
-      ? { _id: entry.workflow, owner: req.user._id, "actions._id": entry.actionId }
-      : {
-        _id: entry.workflow, owner: req.user._id, triggerAt: entry.scheduledFor,
-        "actions._id": entry.actionId, "actions.lastAttemptedFor": entry.scheduledFor,
-      };
-    const currentWorkflow = await Workflow.findOne(workflowQuery);
-    if (currentWorkflow) {
-      const currentAction = currentWorkflow.actions.id(entry.actionId);
-      if (currentAction) {
-        currentAction.executionStatus = "Opened";
-        await currentWorkflow.save();
-      }
-    }
-    res.json({ message: "Call launch recorded." });
-  } catch (error) { next(error); }
-}
-
 module.exports = {
-  createWorkflow, getWorkflowInput, getActionConfig, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, getReadyCalls, markCallOpened, hasPersonalDataReferences,
+  createWorkflow, getWorkflowInput, getActionConfig, getWorkflows, getWorkflow, updateWorkflow, deleteWorkflow, moveWorkflow, duplicateWorkflow, regenerateWebhookToken, runWorkflowNow, chatWithWorkflow, testWorkflowActionController, getWorkflowHistory, hasPersonalDataReferences,
 };

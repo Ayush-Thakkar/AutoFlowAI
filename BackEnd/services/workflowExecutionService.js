@@ -98,7 +98,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       });
       return {
         skipped: false,
-        haltFlow: false,
+        haltFlow: true,
         result: { actionId: String(action._id), type: "call", recipient: recipientPhone, status: "Failed", durationMs, error: errorMessage },
       };
     }
@@ -259,7 +259,7 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
   } catch (error) {
     action.executionStatus = "Failed";
     action.executionError = error.message;
-    if (action.type === "ai" || action.type === "agent" || action.type === "http" || action.type === "table" || action.type === "sheet") haltFlow = true;
+    haltFlow = true;
     console.error(`Could not run ${action.type} action for "${workflow.name}": ${error.message}`);
   }
 

@@ -60,15 +60,6 @@ function getPlatformCapabilities() {
         ? `Active model: ${aiModel}`
         : "Add OPENROUTER_API_KEY, AGENT_API_KEY, or OPENAI_API_KEY in BackEnd/.env",
     },
-    {
-      id: "call_companion",
-      platform: "Windows Call Companion",
-      nodeType: "call",
-      configured: null,
-      statusLabel: "Local app",
-      account: "Signed in via local DPAPI Windows helper",
-      detail: "The API cannot verify whether the Windows companion is installed or running. Check its status on this PC.",
-    },
   ];
 }
 

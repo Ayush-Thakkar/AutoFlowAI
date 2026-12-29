@@ -2,20 +2,21 @@ const express = require("express");
 const workflowController = require("../controllers/workflowController");
 const requireAuth = require("../middleware/requireAuth");
 const { simulateWorkflow } = require("../services/workflowSimulationService");
+const Workspace = require("../models/Workspace");
 
 const router = express.Router();
 
 router.use(requireAuth);
 router.post("/simulate", async (req, res, next) => {
   try {
-    const { actions, payload, mocks, workflowName, triggerMode } = req.body || {};
-    res.json(await simulateWorkflow(actions, { payload, mocks: mocks || {}, workflowName, triggerMode, ownerId: req.user._id }));
+    const { actions, payload, mocks, workflowName, triggerMode, workspaceId } = req.body || {};
+    const workspace = workspaceId && await Workspace.findOne({ _id: workspaceId, owner: req.user._id }).select("_id").lean();
+    if (workspaceId && !workspace) return res.status(403).json({ message: "Select an owned workspace to simulate." });
+    res.json(await simulateWorkflow(actions, { payload, mocks: mocks || {}, workflowName, triggerMode, ownerId: req.user._id, workspaceId: workspace?._id }));
   } catch (error) { next(error); }
 });
 
 router.post("/test-action", workflowController.testWorkflowActionController);
-router.get("/calls/ready", workflowController.getReadyCalls);
-router.post("/calls/:runId/opened", workflowController.markCallOpened);
 router.post("/", workflowController.createWorkflow);
 router.get("/", workflowController.getWorkflows);
 router.get("/:id/history", workflowController.getWorkflowHistory);

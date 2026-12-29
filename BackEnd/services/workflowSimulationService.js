@@ -4,13 +4,16 @@ const { parseStoredValue } = require("./personalContextService");
 const { buildTableAppendRows } = require("./tableRowService");
 const { getSpreadsheetRows } = require("./spreadsheetService");
 const { parseSmsVariables } = require("./smsService");
+const { assertEmailVariablesResolved } = require("./emailService");
 const DataTable = require("../models/DataTable");
+const Variable = require("../models/Variable");
+const StoredValue = require("../models/StoredValue");
 
 const TYPES = new Set(["email", "sms", "call", "ai", "agent", "http", "condition", "delay", "table", "value", "sheet"]);
 const PHONE = /^\+[1-9]\d{7,14}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-async function simulateWorkflow(actions, { payload = null, mocks = {}, workflowName = "Simulation", triggerMode = "manual", ownerId } = {}) {
+async function simulateWorkflow(actions, { payload = null, mocks = {}, workflowName = "Simulation", triggerMode = "manual", ownerId, workspaceId } = {}) {
   if (!Array.isArray(actions) || !actions.length || actions.length > 100)
     throw Object.assign(new Error("Provide between 1 and 100 workflow steps."), { status: 400 });
   if (!mocks || typeof mocks !== "object" || Array.isArray(mocks))
@@ -22,6 +25,14 @@ async function simulateWorkflow(actions, { payload = null, mocks = {}, workflowN
     triggerType: triggerMode || "manual", lastOutput: "", aiOutput: "", agentOutput: "", httpBody: "", httpStatus: "",
     variables: {}, credentials: {}, tables: {}, values: {} };
   const rows = [];
+  if (ownerId) {
+    const variables = await Variable.find({ owner: ownerId, isSecret: false }).select("+value key").lean();
+    context.variables = Object.fromEntries(variables.map(item => [item.key, item.value || ""]));
+    if (workspaceId) {
+      const values = await StoredValue.find({ owner: ownerId, workspace: workspaceId }).lean();
+      context.values = Object.fromEntries(values.map(item => [item.key, item.value]));
+    }
+  }
   const tableCache = new Map();
   let stopped = false;
   for (const [index, action] of actions.entries()) {
@@ -39,6 +50,7 @@ async function simulateWorkflow(actions, { payload = null, mocks = {}, workflowN
           entry.status = "Needs mock"; entry.detail = "Provide a sample output for this step to continue."; stopped = true; continue;
         }
         if (type === "http" && typeof mock === "object" && !Array.isArray(mock) && Object.hasOwn(mock, "body") && Object.hasOwn(mock, "status")) {
+          if (!Number.isInteger(mock.status) || mock.status < 100 || mock.status > 599) throw new Error("Mock HTTP status must be an integer from 100 to 599.");
           context.httpStatus = String(mock.status);
           if (Number(mock.status) < 200 || Number(mock.status) >= 300) throw new Error("Mock HTTP response indicates failure.");
           entry.output = typeof mock.body === "string" ? mock.body : JSON.stringify(mock.body, null, 2);
@@ -60,6 +72,10 @@ async function simulateWorkflow(actions, { payload = null, mocks = {}, workflowN
         entry.output = `Waited ${seconds} second${seconds === 1 ? "" : "s"}.`;
         entry.detail = "Wait simulated immediately.";
       } else if (["email", "sms", "call"].includes(type)) {
+        if (type === "email") {
+          if (!String(action.message || "").trim()) throw new Error("Add an email message.");
+          if (!action.recipientFileName) assertEmailVariablesResolved(action, context);
+        }
         const recipient = render(type === "email" ? action.recipientEmail : action.recipientPhone).trim();
         entry.input = recipient;
         if (type === "email" && action.recipientFileName) {
