@@ -9,6 +9,7 @@ const { loadPersonalContext, runTableAction, runValueAction } = require("./perso
 const { sendSmsAction } = require("./smsService");
 const EmailBatchJob = require("../models/EmailBatchJob");
 const { saveSpreadsheet } = require("./spreadsheetService");
+const { dispatchVoiceCall } = require("./voiceCallService");
 
 function sameInstant(first, second) {
   return first && second && new Date(first).getTime() === new Date(second).getTime();
@@ -69,12 +70,12 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
   if (triggerType === "scheduled") {
     action.lastAttemptedFor = workflow.triggerAt;
   }
-  action.executionStatus = action.type === "call" ? "Ready" : "Processing";
+  action.executionStatus = "Processing";
   action.executionError = "";
+  action.lastOutput = "";
   await workflow.save();
 
-  // The local Windows companion watches for Ready call actions and opens the
-  // tel: handler on the user's computer. The server never places the call.
+  // Voice calls require an explicitly configured LiveKit SIP trunk.
   if (action.type === "call") {
     const recipientPhone = renderVariables(action.recipientPhone || "", context).trim();
     if (!/^\+[1-9]\d{7,14}$/.test(recipientPhone)) {
@@ -102,7 +103,17 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
         result: { actionId: String(action._id), type: "call", recipient: recipientPhone, status: "Failed", durationMs, error: errorMessage },
       };
     }
+    try {
+      const dispatch = await dispatchVoiceCall(action, context);
+      action.executionStatus = "Completed";
+      action.lastOutput = `Voice call dispatched to room ${dispatch.room}.`;
+      context.lastOutput = action.lastOutput;
+    } catch (error) {
+      action.executionStatus = "Failed";
+      action.executionError = error.message;
+    }
     const durationMs = Date.now() - startedAt;
+    await workflow.save();
     await ExecutionHistory.create({
       workflow: workflow._id,
       owner: workflow.owner,
@@ -111,18 +122,22 @@ async function runSingleAction(workflow, action, { triggerType, runAt, context, 
       actionType: "call",
       triggerType,
       recipient: recipientPhone,
-      status: "Ready",
+      status: action.executionStatus,
+      output: action.lastOutput || "",
+      error: action.executionError,
       scheduledFor: runAt,
       durationMs,
     });
     return {
       skipped: false,
-      haltFlow: false,
+      haltFlow: action.executionStatus === "Failed",
       result: {
         actionId: String(action._id),
         type: "call",
         recipient: recipientPhone,
-        status: "Ready",
+        status: action.executionStatus,
+        output: action.lastOutput || "",
+        error: action.executionError,
         durationMs,
       },
     };

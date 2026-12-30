@@ -145,9 +145,8 @@ async function testWorkflowAction(action, { sampleInput = "", workflowName = "Wo
       error.status = 400;
       throw error;
     }
-    launchUrl = `tel:${phone}`;
     status = "Ready";
-    output = "The phone app is ready to open. AutoFlowAI will not place the call; confirm it in your phone app.";
+    output = "Phone number validated. A real workflow run requires a LiveKit agent and configured outbound SIP trunk. No call was placed during this test.";
   } else if (action.type === "ai") {
     if (!["summarize", "action_items", "classify", "custom"].includes(action.aiMode || "summarize")) {
       const error = new Error("Choose a valid AI task mode before testing this step.");

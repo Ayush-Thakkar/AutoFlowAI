@@ -157,3 +157,17 @@ For KodeKey or another OpenAI-compatible service, use `AGENT_PROVIDER=openai-com
 From BackEnd, run `npm test`. From the project root, run `npm --prefix BackEnd test`.
 
 The Node test runner covers simulation, condition evaluation, variable rendering, typed values, table and spreadsheet validation, and recipient previews. Database reads in the data tests use test doubles. These tests do not send messages or contact AI providers. Live integrations and browser behavior require separate checks.
+
+## Local voice and LiveKit calls
+
+The Workflow Assistant microphone records a short clip and sends it to the local voice gateway through the authenticated backend. Stop recording to insert editable text. Read reply aloud uses local TTS. No browser cloud speech API is required.
+
+1. Start the separate local voice project using its README. In its .env.local set GATEWAY=1 and AUTOFLOW_AGENT_NAME=autoflow-voice. Its Python environment, model downloads and hardware requirements still apply.
+2. In BackEnd/.env set LOCAL_VOICE_GATEWAY_URL=http://127.0.0.1:8080/v1 (adjust WEB_PORT if changed). Restart the backend.
+3. Open Workflow Assistant on localhost, grant microphone access, record and stop. Review the text before sending. Use Read reply aloud to test TTS.
+
+The Phone Call node dispatches a named LiveKit worker with instructions, greeting and optional voice. Set LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET and LIVEKIT_AGENT_NAME to match the running voice stack. Outbound dialing additionally requires LIVEKIT_SIP_TRUNK_ID and a working SIP provider. Without a trunk, execution fails before dialing. A dispatch is not proof that the recipient answered.
+
+Self-hosted browser voice can run locally without a paid API, subject to hardware and model terms. Public telephone numbers and outbound carrier service may cost money. No free telephone service is provisioned here. Leave the trunk blank to avoid outbound charges. The voice project's browser interface can be used for local conversations; its app runs separately.
+
+LiveKit dispatch and local speech have not been verified against a running voice stack. Backend tests mock dispatch and never dial.

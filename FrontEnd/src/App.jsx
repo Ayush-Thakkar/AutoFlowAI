@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import logo from "../Logo.png";
 import AssistantMessageContent from "./components/AssistantMessageContent.jsx";
+import VoiceComposerControls from "./components/VoiceComposerControls.jsx";
 import { readEmailRecipientFile } from "./utils/emailRecipientFile.js";
 import { extractAiDocument } from "./utils/documentUpload.js";
 import { randomUuid } from "./utils/randomId.js";
@@ -2365,6 +2366,7 @@ function App() {
                 {assistantBusy && <article className="assistant-message assistant-message-assistant"><div className="assistant-message-avatar"><Bot size={15} /></div><div className="assistant-message-body"><div className="assistant-message-label">Workflow Assistant</div><p>Thinking…</p></div></article>}
               </div>
               <form className="assistant-composer" onSubmit={sendAssistantMessage}><textarea aria-label="Message Workflow Assistant" rows={2} maxLength={2000} placeholder="Ask any question or tell me to create, run, edit, or autofix a workflow…" value={assistantInput} onChange={(event) => setAssistantInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); sendAssistantMessage(); } }} /><button className="primary-button" disabled={assistantBusy || !assistantInput.trim()}>{assistantBusy ? "Sending…" : "Send"}</button></form>
+              <VoiceComposerControls api={api} onTranscript={(text) => setAssistantInput(current => (current ? current + " " : "") + text.slice(0, 2000 - current.length))} reply={[...assistantMessages].reverse().find(item => item.role === "assistant")?.content || ""} />
               <div className="assistant-examples"><span>Try:</span><button type="button" onClick={() => setAssistantInput("Show me all my workflows and check if any failed recently")}>Check workflows &amp; failures</button><button type="button" onClick={() => setAssistantInput("Create an active manual workflow that fetches https://jsonplaceholder.typicode.com/todos/1 and summarizes it with AI")}>Build HTTP + AI workflow</button><button type="button" onClick={() => setAssistantInput("Diagnose and autofix my failed workflows")}>Autofix failed workflows</button></div>
             </div>
           </section>}
@@ -2751,7 +2753,7 @@ function NodeTestDialog({ state, onChange, onClose, onRun }) {
         {action.type === "http" && <div className="node-test-notice">This sends a real {action.httpMethod || "GET"} request to the configured endpoint. Non-GET requests may change data there.</div>}
         {action.type === "ai" && <div className="node-test-notice">This sends the configured input to your selected AI provider. Provider usage may count toward its API limits or charges.</div>}
         {action.type === "agent" && <div className="node-test-notice">This runs the Agent with its configured tools. It may call the AI provider and external or workspace tools, which can change data. Buffer memory is not saved during a step test.</div>}
-        {action.type === "call" && <div className="node-test-notice">The test prepares a phone-app link. You choose whether to continue in the phone app; AutoFlowAI will not place the call.</div>}
+        {action.type === "call" && <div className="node-test-notice">This test validates the phone number without placing a call. Real calls require a configured LiveKit SIP trunk.</div>}
         {action.type === "delay" && <div className="node-test-notice">This test waits for the configured delay, up to five minutes.</div>}
         {action.type === "table" && action.tableOperation !== "read" && <div className="node-test-notice">This previews the row(s) that would be appended. Testing does not change your Data Table.</div>}
         {action.type === "value" && action.valueOperation !== "get" && <div className="node-test-notice">This previews the stored-value change. Testing does not change workspace data.</div>}

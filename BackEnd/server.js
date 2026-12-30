@@ -48,6 +48,9 @@ app.use("/api", (req, res, next) => {
     return res.status(403).json({ message: "This website is not allowed to make changes to the API." });
   }
   const contentType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  // The transcription endpoint receives an audio file as multipart data.
+  // Authentication and the origin check above still apply.
+  if (req.method === "POST" && req.path === "/local-voice/transcribe" && contentType === "multipart/form-data") return next();
   if (FORM_CONTENT_TYPES.has(contentType)) {
     return res.status(403).json({ message: "State-changing API requests must use JSON." });
   }
@@ -62,6 +65,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/workspaces", workspaceRoutes);
 app.use("/api/workflows", workflowRoutes);
 app.use("/api/agent", agentRoutes);
+app.use("/api/local-voice", require("./routes/localVoiceRoutes"));
 app.use("/api/webhooks", webhookRoutes);
 app.use("/api/personal", personalRoutes);
 app.use("/api/templates", templateRoutes);
