@@ -139,6 +139,7 @@ function getActionConfig(rawAction) {
     callInstructions: String(action.callInstructions || "").trim().slice(0, 4000),
     callGreeting: String(action.callGreeting || "").trim().slice(0, 500),
     callVoice: String(action.callVoice || "").trim().slice(0, 100),
+    callKnowledgeBase: String(action.callKnowledgeBase || "").trim().slice(0, 100),
     smsTemplateId: String(action.smsTemplateId || "").trim().slice(0, 100),
     smsVariablesJson: String(action.smsVariablesJson || "{}").trim().slice(0, 5000),
     subject: String(action.subject || "").trim(),

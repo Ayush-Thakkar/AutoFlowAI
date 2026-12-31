@@ -20,8 +20,11 @@ test("voice dispatch passes instructions and cleans up when dialing fails", asyn
         deleteDispatch: async () => { deleted = true; } },
       sip: { createSipParticipant: async () => { throw new Error("dial failed"); } }
     };
-    await assert.rejects(dispatchVoiceCall({ recipientPhone: "+919876543210", callInstructions: "Say {{ai_output}}" }, { aiOutput: "hello" }, clients), /dial failed/);
+    await assert.rejects(dispatchVoiceCall({ recipientPhone: "+919876543210", callInstructions: "Say {{ai_output}}", callGreeting: "Hi {{ai_output}}", callVoice: "af_nova", callKnowledgeBase: "{{ai_output}} FAQ" }, { aiOutput: "hello" }, clients), /dial failed/);
     assert.equal(metadata.instructions, "Say hello");
+    assert.equal(metadata.greeting, "Hi hello");
+    assert.equal(metadata.voice, "af_nova");
+    assert.equal(metadata.knowledge_base, "hello FAQ");
     assert.equal(deleted, true);
   } finally { process.env = previous; }
 });

@@ -51,6 +51,8 @@ app.use("/api", (req, res, next) => {
   // The transcription endpoint receives an audio file as multipart data.
   // Authentication and the origin check above still apply.
   if (req.method === "POST" && req.path === "/local-voice/transcribe" && contentType === "multipart/form-data") return next();
+  // Knowledge-base document uploads also pass the file through as raw multipart.
+  if (req.method === "POST" && /^\/local-voice\/knowledge\/bases\/\d+\/documents$/.test(req.path) && contentType === "multipart/form-data") return next();
   if (FORM_CONTENT_TYPES.has(contentType)) {
     return res.status(403).json({ message: "State-changing API requests must use JSON." });
   }

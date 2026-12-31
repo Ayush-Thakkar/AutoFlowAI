@@ -23,7 +23,8 @@ async function dispatchVoiceCall(action, context = {}, clients = {}) {
   const metadata = JSON.stringify({
     instructions: renderVariables(action.callInstructions || "", context),
     greeting: renderVariables(action.callGreeting || "", context),
-    voice: String(action.callVoice || "").slice(0, 100)
+    voice: String(action.callVoice || "").slice(0, 100),
+    knowledge_base: renderVariables(action.callKnowledgeBase || "", context).trim().slice(0, 100)
   });
   const dispatch = clients.dispatch || new AgentDispatchClient(cfg.url, cfg.key, cfg.secret);
   const sip = clients.sip || new SipClient(cfg.url, cfg.key, cfg.secret);

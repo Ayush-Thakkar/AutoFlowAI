@@ -202,6 +202,7 @@ function CanvasInner({
   personalVariables = [],
   personalCredentials = [],
   personalTables = [],
+  knowledgeBases = [],
   readOnly = false,
 }) {
   const wrapperRef = useRef(null);
@@ -928,8 +929,23 @@ function CanvasInner({
                     placeholder="Leave blank to use default LiveKit TTS voice"
                   />
                 </label>
+                <label className="form-label">
+                  Knowledge base <small>OPTIONAL</small>
+                  <select
+                    value={selectedNode.data.callKnowledgeBase || ""}
+                    onChange={(event) => updateSelectedAction({ callKnowledgeBase: event.target.value })}
+                  >
+                    <option value="">None — answer without knowledge grounding</option>
+                    {knowledgeBases.map((base) => (
+                      <option key={base.id} value={base.name}>{base.name}</option>
+                    ))}
+                    {selectedNode.data.callKnowledgeBase && !knowledgeBases.some((base) => base.name === selectedNode.data.callKnowledgeBase) && (
+                      <option value={selectedNode.data.callKnowledgeBase}>{selectedNode.data.callKnowledgeBase}</option>
+                    )}
+                  </select>
+                </label>
                 <small className="field-hint">
-                  Use international format (+country code). Dispatched to your LiveKit voice agent.
+                  Use international format (+country code). Dispatched to your LiveKit voice agent. Grounded calls answer only from the selected knowledge base.
                 </small>
               </>
             )}

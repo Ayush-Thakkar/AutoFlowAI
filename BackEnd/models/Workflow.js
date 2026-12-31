@@ -16,6 +16,7 @@ const workflowActionSchema = new mongoose.Schema({
   callInstructions: { type: String, trim: true, maxlength: 4000, default: "" },
   callGreeting: { type: String, trim: true, maxlength: 500, default: "" },
   callVoice: { type: String, trim: true, maxlength: 100, default: "" },
+  callKnowledgeBase: { type: String, trim: true, maxlength: 100, default: "" },
   smsTemplateId: { type: String, trim: true, maxlength: 100, default: "" },
   smsVariablesJson: { type: String, trim: true, maxlength: 5000, default: "{}" },
   subject: { type: String, trim: true, maxlength: 160, default: "" },
